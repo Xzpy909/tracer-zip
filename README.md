@@ -1,0 +1,54 @@
+# Tracer Zip
+ 
+A fast file manager for archives, written in Rust, that needs little memory.
+ 
+## Status
+ 
+Just started. There is no code yet, and this page describes the plan.
+ 
+## What it will do
+ 
+- Browse the files and folders on your computer, and open archives as if they were folders.
+- Unpack whole archives, or only the files that you select.
+- Make new archives, with a choice of compression profiles from very fast to as small as possible.
+- Add, delete and rename files in existing archives, if the format allows it.
+- Open a file from an archive without unpacking the rest, as far as the format allows it.
+- Test archives for damage.
+- Work in the background: the window stays usable, and every task shows its progress and can be
+  stopped.
+- Take files that you drag into the window.
+ 
+## Formats
+ 
+| Format | Open | Make |
+|---|---|---|
+| Tracer Archive Format (`.taf`) | yes | yes |
+| ZIP | yes | yes |
+| 7z | yes | yes |
+| tar, also as `.tar.gz` and `.tar.xz` | yes | yes |
+| gzip and xz | yes | yes |
+| RAR | yes | no |
+ 
+`.taf` is our own format, made for storage. To send files to other people, use ZIP or another common
+format, because they need Tracer Zip or another program with our library to open a `.taf` file.
+ 
+## How it is built
+ 
+This repository holds only the program: the window, the file manager and the tasks. The work on
+archives is done by two libraries, which other programs can use too:
+ 
+- [taf-tracer](https://github.com/Xzpy909/taf-tracer) for `.taf` files
+- [archive-tracer](https://github.com/Xzpy909/archive-tracer) for all other formats
+ 
+The user interface will be made with [iced](https://github.com/iced-rs/iced), a GUI library for Rust.
+It needs no web browser inside the program, which helps to keep memory use low. The program is planned
+for Windows, macOS and Linux.
+ 
+## Memory
+ 
+Low memory use is a goal from the start, and it will be measured for each release:
+ 
+- Archives are read and written in parts, and never loaded as a whole.
+- Folders and archives with very many files only draw the rows that are visible.
+- The strongest compression profiles need more memory. The program will show how much before it starts.
+ 

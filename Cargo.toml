@@ -1,0 +1,51 @@
+[package]
+name = "tracer-zip"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "A file manager for archives"
+repository = "https://github.com/Xzpy909/tracer-zip"
+readme = "README.md"
+publish = false
+
+[dependencies]
+archive-tracer = { git = "https://github.com/Xzpy909/archive-tracer" }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+dirs = "7"
+extract-tracer = { git = "https://github.com/Xzpy909/extract-tracer" }
+fs4 = "1.1"
+# Without wgpu: drawing with the processor is fast enough here, and needs far less memory.
+iced = { version = "0.14", default-features = false, features = [
+    "advanced",
+    "canvas",
+    "crisp",
+    "linux-theme-detection",
+    "svg",
+    "tiny-skia",
+    "tokio",
+    "wayland",
+    "x11",
+] }
+opener = "0.9"
+png = "0.18"
+rfd = "0.18"
+taf-tracer = { git = "https://github.com/Xzpy909/taf-tracer" }
+tempfile = "3.27"
+trash = "5.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+iced_test = "0.14"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# Unpacking is far too slow without optimization, also in tests.
+[profile.dev.package."*"]
+opt-level = 2

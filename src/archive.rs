@@ -1,0 +1,611 @@
+//! One interface for the archives of both libraries.
+
+use crate::paths::{Key, Part, parts};
+use archive_tracer as common;
+use extract_tracer::{
+    Details, Existing, ExtractHandler, ExtractOptions, Extractor, Item, Kind, Stop,
+};
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::SystemTime;
+
+pub use taf_tracer::Password;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// The longest target of a link that is read from the data of an entry.
+const MAX_TARGET: u64 = 1 << 16;
+
+/// What can go wrong with an archive or a folder. It can be cloned, so that it fits in a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The file is not an archive.
+    NotAnArchive,
+    PasswordNeeded,
+    WrongPassword,
+    /// There is a password, but not in a format for which that works.
+    Locked,
+    /// The archive is damaged. The text says how.
+    Damaged(String),
+    Other(String),
+}
+
+impl Error {
+    pub fn other(what: impl fmt::Display) -> Self {
+        Error::Other(what.to_string())
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Error::NotAnArchive => "This is not an archive that Tracer Zip knows.",
+            Error::PasswordNeeded => "This archive has a password.",
+            Error::WrongPassword => "This is not the password of the archive.",
+            Error::Locked => "It has a password. For now, that only works with TAF archives.",
+            Error::Damaged(what) | Error::Other(what) => what,
+        })
+    }
+}
+
+impl From<taf_tracer::Error> for Error {
+    fn from(e: taf_tracer::Error) -> Self {
+        use taf_tracer::Error as E;
+        match e {
+            E::NotAnArchive => Error::NotAnArchive,
+            E::PasswordNeeded => Error::PasswordNeeded,
+            E::WrongPassword => Error::WrongPassword,
+            E::Corrupt(_) | E::Checksum => Error::Damaged(e.to_string()),
+            e => Error::other(e),
+        }
+    }
+}
+
+impl From<common::Error> for Error {
+    fn from(e: common::Error) -> Self {
+        use common::Error as E;
+        match e {
+            E::UnknownFormat => Error::NotAnArchive,
+            E::Encrypted => Error::Locked,
+            E::Corrupt(_) | E::Checksum => Error::Damaged(e.to_string()),
+            e => Error::other(e),
+        }
+    }
+}
+
+/// Errors of the libraries go through [`Read`] as errors of this kind.
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        let e = match e.downcast::<taf_tracer::Error>() {
+            Ok(e) => return e.into(),
+            Err(e) => e,
+        };
+        common::Error::from(e).into()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Taf,
+    Zip,
+    SevenZ,
+    Tar,
+    TarGz,
+    TarXz,
+    Gzip,
+    Xz,
+    Rar,
+    /// One that archive-tracer has learned since this was written.
+    Unknown,
+}
+
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Taf => "TAF",
+            Format::Zip => "ZIP",
+            Format::SevenZ => "7z",
+            Format::Tar => "tar",
+            Format::TarGz => "tar.gz",
+            Format::TarXz => "tar.xz",
+            Format::Gzip => "gzip",
+            Format::Xz => "xz",
+            Format::Rar => "RAR",
+            Format::Unknown => "Archive",
+        }
+    }
+
+    /// Whether everything before a file has to be unpacked to get to it.
+    pub fn is_solid(self) -> bool {
+        matches!(self, Format::SevenZ | Format::TarGz | Format::TarXz)
+    }
+
+    /// Whether the archive says how large each file is in it.
+    pub fn has_packed_sizes(self) -> bool {
+        matches!(self, Format::Zip | Format::Rar)
+    }
+}
+
+impl From<common::Format> for Format {
+    fn from(f: common::Format) -> Self {
+        use common::Format as F;
+        match f {
+            F::Zip => Format::Zip,
+            F::Gzip => Format::Gzip,
+            F::Xz => Format::Xz,
+            F::Tar => Format::Tar,
+            F::TarGz => Format::TarGz,
+            F::TarXz => Format::TarXz,
+            F::SevenZ => Format::SevenZ,
+            F::Rar => Format::Rar,
+            _ => Format::Unknown,
+        }
+    }
+}
+
+/// Tells whether a file is still the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        let data = fs::metadata(path)?;
+        Ok(Stamp {
+            len: data.len(),
+            modified: data.modified().ok(),
+        })
+    }
+}
+
+/// An entry of an archive, as far as the list shows it.
+pub struct Entry<'a> {
+    pub path: &'a str,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+    pub packed: Option<u64>,
+    pub modified: Option<SystemTime>,
+}
+
+enum Reader {
+    Taf(taf_tracer::Archive),
+    /// It is only locked for short moments, as it gives out its entries only to its owner.
+    Common(Mutex<common::Archive>),
+}
+
+/// An open archive. Only its list of files is in memory.
+pub struct Archive {
+    pub path: PathBuf,
+    pub stamp: Stamp,
+    pub format: Format,
+    /// How many files there are, how large they are together, and how much is left of them.
+    pub files: u64,
+    pub size: u64,
+    pub packed: u64,
+    pub has_password: bool,
+    pub has_recovery: bool,
+    /// The folder that everything is in, if there is one.
+    pub top: Option<String>,
+    reader: Reader,
+    /// How well each part of it is packed, for the last number of parts that was asked for.
+    shares: Mutex<Vec<f32>>,
+}
+
+impl fmt::Debug for Archive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Archive").field("path", &self.path).finish()
+    }
+}
+
+/// How far something is, in bytes. `total` is 0 as long as nobody knows.
+#[derive(Debug, Default)]
+pub struct Progress {
+    pub done: AtomicU64,
+    pub total: AtomicU64,
+}
+
+impl Progress {
+    fn add(&self, bytes: u64) {
+        self.done.fetch_add(bytes, Ordering::Relaxed);
+    }
+}
+
+/// Something that was left out, or is not as it should be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// The path in the archive. It is empty if this is about the archive itself.
+    pub path: String,
+    pub what: String,
+    pub is_damage: bool,
+}
+
+impl Problem {
+    fn new(path: impl Into<String>, error: &Error) -> Self {
+        Problem {
+            path: path.into(),
+            what: error.to_string(),
+            is_damage: matches!(error, Error::Damaged(_)),
+        }
+    }
+}
+
+impl Archive {
+    pub fn open(path: &Path, password: Option<&Password>) -> Result<Self> {
+        let stamp = Stamp::of(path)?;
+        let file = File::open(path)?;
+        let limits = taf_tracer::Limits::default();
+        let taf = match password {
+            Some(p) => taf_tracer::Archive::from_reader_with_password(file, p, limits),
+            None => taf_tracer::Archive::from_reader(file, limits),
+        };
+        let mut is_locked = false;
+        let (format, reader) = match taf {
+            Ok(a) => {
+                is_locked = a.is_encrypted();
+                (Format::Taf, Reader::Taf(a))
+            }
+            Err(taf_tracer::Error::NotAnArchive) => {
+                let mut a = common::Archive::open(path)?;
+                // For tar archives, this is where they are read.
+                is_locked |= a.entries()?.iter().any(|e| e.encrypted);
+                (a.format().into(), Reader::Common(Mutex::new(a)))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let mut archive = Archive {
+            path: path.to_owned(),
+            stamp,
+            format,
+            files: 0,
+            size: 0,
+            packed: stamp.len,
+            has_password: is_locked,
+            has_recovery: matches!(&reader, Reader::Taf(a) if a.has_recovery()),
+            top: None,
+            reader,
+            shares: Mutex::new(Vec::new()),
+        };
+        let (mut files, mut size) = (0, 0u64);
+        let mut top: Option<Option<String>> = None;
+        archive.each(|e| {
+            if !e.is_dir {
+                files += 1;
+                size = size.saturating_add(e.size.unwrap_or(0));
+            }
+            let mut path = parts(e.path);
+            let Some(first) = path.next() else { return };
+            let is_in_folder = (e.is_dir || path.next().is_some()) && first != "..";
+            match &top {
+                None => top = Some(is_in_folder.then(|| first.to_owned())),
+                Some(Some(t)) if !is_in_folder || t != first => top = Some(None),
+                _ => {}
+            }
+        });
+        (archive.files, archive.size, archive.top) = (files, size, top.flatten());
+        Ok(archive)
+    }
+
+    pub fn is_current(&self, path: &Path) -> bool {
+        self.path == path && Stamp::of(path).is_ok_and(|s| s == self.stamp)
+    }
+
+    /// Calls `f` for all entries, in the order that they have in the archive.
+    pub fn each(&self, mut f: impl FnMut(Entry)) {
+        match &self.reader {
+            Reader::Taf(a) => {
+                for e in a.entries() {
+                    f(Entry {
+                        path: &e.path,
+                        is_dir: e.is_dir(),
+                        size: Some(e.size),
+                        packed: None,
+                        modified: e.modified,
+                    });
+                }
+            }
+            Reader::Common(a) => {
+                // They were read when this was opened, so there is no error any more.
+                for e in lock(a).entries().unwrap_or_default() {
+                    f(Entry {
+                        path: &e.path,
+                        is_dir: e.is_dir(),
+                        size: e.size,
+                        packed: e.packed_size,
+                        modified: e.modified,
+                    });
+                }
+            }
+        }
+    }
+
+    fn walk(&self) -> Result<Walk> {
+        Ok(match &self.reader {
+            Reader::Taf(a) => Walk::Taf(a.walk()),
+            Reader::Common(a) => Walk::Common(lock(a).walk()?),
+        })
+    }
+
+    /// Cuts the data of all files into `count` equal parts, and says how much is left of each,
+    /// from 0 to 1.
+    pub fn shares(&self, count: usize) -> Vec<f32> {
+        let mut shares = lock(&self.shares);
+        if shares.len() == count {
+            return shares.clone();
+        }
+        if self.size == 0 || !self.format.has_packed_sizes() {
+            let all = (self.packed as f64 / self.size.max(1) as f64).min(1.0);
+            *shares = vec![all as f32; count];
+            return shares.clone();
+        }
+        let step = self.size as f64 / count as f64;
+        let mut sums = vec![0.0; count];
+        let mut start = 0.0;
+        self.each(|e| {
+            let size = e.size.unwrap_or(0) as f64;
+            if e.is_dir || size == 0.0 {
+                return;
+            }
+            let share = e.packed.map_or(1.0, |p| (p as f64 / size).min(1.0));
+            let end = start + size;
+            for (i, sum) in sums.iter_mut().enumerate().skip((start / step) as usize) {
+                let i = i as f64;
+                if i * step >= end {
+                    break;
+                }
+                *sum += (end.min((i + 1.0) * step) - start.max(i * step)) / step * share;
+            }
+            start = end;
+        });
+        *shares = sums.into_iter().map(|s| s as f32).collect();
+        shares.clone()
+    }
+
+    /// What of this part of the archive is in the folder already.
+    pub fn count_existing(&self, folder: &Path, part: &Part) -> u64 {
+        let mut count = 0;
+        if folder.is_dir() {
+            self.each(|e| {
+                if !e.is_dir
+                    && let Some(path) = part.relative(e.path, false)
+                    && !parts(&path).any(|p| p == "..")
+                    && folder.join(path).symlink_metadata().is_ok()
+                {
+                    count += 1;
+                }
+            });
+        }
+        count
+    }
+
+    /// Unpacks a part of the archive. The paths of the files start in the folder of that part.
+    pub fn extract(
+        &self,
+        folder: &Path,
+        part: &Part,
+        existing: Existing,
+        stop: &Stop,
+        progress: &Progress,
+    ) -> Result<Vec<Problem>> {
+        let is_solid = self.format.is_solid();
+        // How many entries have to be looked at, and how much of their data is unpacked.
+        let (mut count, mut last, mut before, mut total) = (0, 0, 0, 0);
+        self.each(|e| {
+            count += 1;
+            let is_wanted = part.relative(e.path, e.is_dir).is_some();
+            if is_wanted || is_solid {
+                before += e.size.unwrap_or(0);
+            }
+            if is_wanted {
+                (last, total) = (count, before);
+            }
+        });
+        progress.total.store(total, Ordering::Relaxed);
+
+        let options = ExtractOptions::default()
+            .existing(existing)
+            .keep_going(true)
+            .stop(stop.clone());
+        let mut handler = Handler(progress);
+        let mut x = Extractor::<Found, Error>::new(folder, &options)?;
+        let mut run = || -> Result<()> {
+            let mut walk = self.walk()?;
+            let mut done = 0;
+            for _ in 0..last {
+                if x.is_stopped() {
+                    break;
+                }
+                let Some(mut found) = walk.next()? else { break };
+                let size = found.size;
+                if let Some(path) = part.relative(&found.path, found.kind == Kind::Directory) {
+                    found.path = path;
+                    if matches!(found.kind, Kind::HardLink | Kind::Copy)
+                        && let Some(target) = &mut found.target
+                        && let Some(inner) = part.inside(target)
+                    {
+                        *target = inner;
+                    }
+                    if found.kind == Kind::Symlink && found.target.is_none() {
+                        // The target is the data.
+                        let mut target = Vec::new();
+                        if let Err(e) = (&mut walk).take(MAX_TARGET).read_to_end(&mut target) {
+                            x.fail(&found, e.into())?;
+                            continue;
+                        }
+                        found.target = Some(String::from_utf8_lossy(&target).into_owned());
+                    }
+                    x.entry(&found, &mut walk, &mut handler)?;
+                } else if is_solid {
+                    // It has to be unpacked in any case. Doing it here shows how far it is, and
+                    // can be stopped. If it is damaged, that matters only for what comes later.
+                    let _ = drain(&mut walk, stop, progress);
+                } else {
+                    continue;
+                }
+                done += size;
+                progress.done.store(done, Ordering::Relaxed);
+            }
+            Ok(())
+        };
+        let result = run();
+        let report = x.finish(result, &mut handler)?;
+        let skipped = report.skipped.into_iter().map(|(path, reason)| Problem {
+            path,
+            what: reason.to_string(),
+            is_damage: false,
+        });
+        // What the user chose to skip is not a problem.
+        let mut problems: Vec<_> = skipped
+            .filter(|p| p.what != extract_tracer::SkipReason::Exists.to_string())
+            .collect();
+        problems.extend(report.failed.iter().map(|(p, e)| Problem::new(p, e)));
+        problems.extend(report.ended_early.iter().map(|e| Problem::new("", e)));
+        Ok(problems)
+    }
+
+    /// Unpacks everything without writing it, and returns what is wrong.
+    pub fn test(&self, stop: &Stop, progress: &Progress) -> Result<Vec<Problem>> {
+        progress.total.store(self.size, Ordering::Relaxed);
+        let mut problems = Vec::new();
+        let mut walk = self.walk()?;
+        let mut done = 0;
+        while !stop.is_stopped() {
+            let found = match walk.next() {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(e) => {
+                    problems.push(Problem::new("", &e));
+                    break;
+                }
+            };
+            if found.kind != Kind::File {
+                continue;
+            }
+            if let Err(e) = drain(&mut walk, stop, progress) {
+                problems.push(Problem::new(found.path, &e.into()));
+            }
+            done += found.size;
+            progress.done.store(done, Ordering::Relaxed);
+        }
+        Ok(problems)
+    }
+
+    /// Unpacks a single file to a folder of its own, and returns where it is.
+    pub fn extract_one(
+        &self,
+        folder: &Path,
+        inner: &[String],
+        name: &str,
+        stop: &Stop,
+        progress: &Progress,
+    ) -> Result<PathBuf> {
+        let key = Key {
+            name: name.to_owned(),
+            is_dir: false,
+        };
+        let part = Part::new(inner.to_vec(), Some([key].into()));
+        let problems = self.extract(folder, &part, Existing::Replace, stop, progress)?;
+        if let Some(p) = problems.into_iter().next() {
+            return Err(Error::Other(p.what));
+        }
+        let path = folder.join(name);
+        if path.is_file() {
+            Ok(path)
+        } else {
+            Err(Error::other("The file could not be unpacked."))
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Reads the data of the current entry to its end, which also checks it.
+fn drain(walk: &mut Walk, stop: &Stop, progress: &Progress) -> io::Result<()> {
+    let mut piece = vec![0; 1 << 17];
+    while !stop.is_stopped() {
+        let n = walk.read(&mut piece)?;
+        if n == 0 {
+            break;
+        }
+        progress.add(n as u64);
+    }
+    Ok(())
+}
+
+struct Handler<'a>(&'a Progress);
+
+impl ExtractHandler<Found> for Handler<'_> {
+    fn progress(&mut self, _: &Found, bytes: u64) {
+        self.0.add(bytes);
+    }
+}
+
+/// An entry on its way to the disk.
+#[derive(Clone)]
+struct Found {
+    path: String,
+    kind: Kind,
+    target: Option<String>,
+    details: Details,
+    size: u64,
+}
+
+impl Item for Found {
+    fn path(&self) -> &str {
+        &self.path
+    }
+
+    fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    fn link_target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    fn details(&self) -> Details {
+        self.details
+    }
+}
+
+impl Found {
+    fn new(item: &impl Item, size: Option<u64>) -> Self {
+        Found {
+            path: item.path().to_owned(),
+            kind: item.kind(),
+            target: item.link_target().map(str::to_owned),
+            details: item.details(),
+            size: size.unwrap_or(0),
+        }
+    }
+}
+
+enum Walk {
+    Taf(taf_tracer::Walk),
+    Common(common::Walk),
+}
+
+impl Walk {
+    fn next(&mut self) -> Result<Option<Found>> {
+        Ok(match self {
+            Walk::Taf(w) => w.next_entry().map(|e| Found::new(e, Some(e.size))),
+            Walk::Common(w) => w.next_entry()?.map(|e| Found::new(e, e.size)),
+        })
+    }
+}
+
+impl Read for Walk {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Walk::Taf(w) => w.read(out),
+            Walk::Common(w) => w.read(out),
+        }
+    }
+}

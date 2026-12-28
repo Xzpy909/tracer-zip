@@ -11,7 +11,12 @@ A fast file manager for archives, written in Rust, that needs little memory.
  
 ## Status
  
-Just started. There is no code yet, and this page describes the plan.
+The file manager works: browsing folders and archives, extracting, testing, and renaming and deleting
+files on the disk. Making and changing archives comes next, so archives are read-only for now. The
+rest of this page describes the plan.
+ 
+`cargo run --release` starts it, and `cargo run --release -- album.zip` opens an archive. It needs
+Rust 1.92.
  
 ## What it will do
  
@@ -47,8 +52,9 @@ archives is done by two libraries, which other programs can use too:
 - [taf-tracer](https://github.com/Xzpy909/taf-tracer) for `.taf` files
 - [archive-tracer](https://github.com/Xzpy909/archive-tracer) for all other formats
  
-The user interface will be made with [iced](https://github.com/iced-rs/iced), a GUI library for Rust.
-It needs no web browser inside the program, which helps to keep memory use low. The program is planned
+The user interface is made with [iced](https://github.com/iced-rs/iced), a GUI library for Rust.
+It needs no web browser inside the program, which helps to keep memory use low. The processor draws
+the window, and not the graphics card, because that needs far less memory too. The program is planned
 for Windows, macOS and Linux.
  
 ## Memory

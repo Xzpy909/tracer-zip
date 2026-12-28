@@ -744,7 +744,7 @@ pub fn pack(order: &Order, control: &Control) -> Result<Report> {
 }
 
 /// Gives the finished archive its name. If something nobody knows of has that name now, both stay.
-fn put(temp: &Path, order: &Order) -> io::Result<PathBuf> {
+pub fn put(temp: &Path, order: &Order) -> io::Result<PathBuf> {
     if order.is_replacing {
         fs::rename(temp, &order.target)?;
         return Ok(order.target.clone());

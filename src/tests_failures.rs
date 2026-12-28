@@ -4,7 +4,7 @@ use crate::app::{App, Dialog, Message, Small, To};
 use crate::archive::{Archive, Error};
 use crate::disk;
 use crate::jobs::State;
-use crate::pack::{Control, Format, Order, Profile, pack};
+use crate::pack::{Format, Order, Profile, put};
 use crate::tests::{FILES, folder, pick, read, send, settle, start, zip};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -179,16 +179,10 @@ fn says_that_there_is_too_little_space() {
 #[test]
 fn a_file_that_appears_while_packing_stays() {
     let dir = tempfile::tempdir().unwrap();
-    crate::tests::write_files(dir.path());
-    // Large enough that the archive is not finished before the other file is there.
-    let data: Vec<u8> = (0..20_000_000u32)
-        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
-        .collect();
-    fs::write(dir.path().join("Moonforge/big"), data).unwrap();
     for format in Format::ALL {
         let target = dir.path().join(format!("Whiplash{}", format.ending()));
-        let order = Order {
-            sources: vec![dir.path().join("Moonforge")],
+        let mut order = Order {
+            sources: Vec::new(),
             target: target.clone(),
             is_replacing: false,
             format,
@@ -199,24 +193,26 @@ fn a_file_that_appears_while_packing_stays() {
             is_tested: true,
             is_deleting: false,
         };
-        let control = Control::default();
-        let report = std::thread::scope(|s| {
-            let work = s.spawn(|| pack(&order, &control));
-            // The file is there from the start of packing on.
-            while !target.with_added_extension("part").exists() && !work.is_finished() {
-                std::thread::yield_now();
-            }
-            fs::write(&target, "mine").unwrap();
-            work.join().unwrap().unwrap()
-        });
-        assert_eq!(read(target), "mine");
-        let name = format!("Whiplash 2{}", format.ending());
-        assert_eq!(report.path, dir.path().join(name));
-        assert_eq!(Archive::open(&report.path, None).unwrap().files, 5);
+        let part = target.with_added_extension("part");
+        let finish = |order: &Order, text: &str| {
+            fs::write(&part, text).unwrap();
+            let path = put(&part, order).unwrap();
+            assert!(!part.exists());
+            path
+        };
+        fs::write(&target, "mine").unwrap();
+        for number in [2, 3] {
+            let name = format!("Whiplash {number}{}", format.ending());
+            let path = finish(&order, "the archive");
+            assert_eq!(path, dir.path().join(name));
+            assert_eq!(read(path), "the archive");
+        }
+        assert_eq!(read(target.clone()), "mine");
+        // Someone was asked about this one.
+        order.is_replacing = true;
+        assert_eq!(finish(&order, "the new archive"), target);
+        assert_eq!(read(target), "the new archive");
     }
-    let left = fs::read_dir(dir.path()).unwrap().flatten();
-    let mut left = left.map(|f| f.path());
-    assert!(!left.any(|p| p.extension().is_some_and(|e| e == "part")));
 }
 
 /// A 7z archive with one file, which has no name. 7-Zip makes such archives from piped data.

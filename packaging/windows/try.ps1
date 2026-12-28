@@ -3,10 +3,12 @@
 # Windows leaves the menus of a single user out of programs that run as an administrator.
 
 $ErrorActionPreference = "Stop"
-# These can still be the ones of the user who started this.
-$env:USERPROFILE = [Environment]::GetFolderPath("UserProfile")
-$env:APPDATA = [Environment]::GetFolderPath("ApplicationData")
-$env:LOCALAPPDATA = [Environment]::GetFolderPath("LocalApplicationData")
+# These are still the ones of the user who started this, and Windows finds other folders with them.
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$profiles = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+$env:USERPROFILE = (Get-ItemProperty "$profiles\$sid").ProfileImagePath
+$env:APPDATA = "$env:USERPROFILE\AppData\Roaming"
+$env:LOCALAPPDATA = "$env:USERPROFILE\AppData\Local"
 $env:TEMP = $env:TMP = "$env:LOCALAPPDATA\Temp"
 $null = mkdir $env:TEMP -Force
 $folder = "$env:LOCALAPPDATA\Programs\Tracer Zip"

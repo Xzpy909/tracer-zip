@@ -4,13 +4,22 @@
 use crate::theme::{BACK, BRASS, WARM};
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Event, Geometry, Path};
-use iced::{Point, Rectangle, Renderer, Size, Theme};
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme, color};
 
 /// From one tooth to the next.
 const PITCH: f32 = 4.0;
+/// Data that was not looked at yet, and the place where the work is.
+const REST: Color = color!(0x55555c);
+const SLIDER: Color = color!(0xececf0);
 
 pub fn teeth(width: f32) -> usize {
     ((width / PITCH) as usize).max(1)
+}
+
+fn tooth(frame: &mut canvas::Frame, i: usize, share: f32, height: f32, color: Color) {
+    let length = ((share * height / 2.0).round() * 2.0).max(2.0);
+    let corner = Point::new(i as f32 * PITCH, (height - length) / 2.0);
+    frame.fill_rectangle(corner, Size::new(PITCH - 1.0, length), color);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,12 +72,12 @@ impl<M> canvas::Program<M> for Map<M> {
                 Tooth::Plain if has_marked => BRASS.scale_alpha(0.42),
                 _ => BRASS,
             };
-            let length = match tooth {
-                Tooth::Damaged => bounds.height,
-                _ => ((share * bounds.height / 2.0).round() * 2.0).max(2.0),
+            let share = if *tooth == Tooth::Damaged {
+                1.0
+            } else {
+                *share
             };
-            let corner = Point::new(i as f32 * PITCH, (bounds.height - length) / 2.0);
-            frame.fill_rectangle(corner, Size::new(PITCH - 1.0, length), color);
+            self::tooth(&mut frame, i, share, bounds.height, color);
         }
         vec![frame.into_geometry()]
     }
@@ -79,5 +88,68 @@ impl<M> canvas::Program<M> for Map<M> {
         } else {
             mouse::Interaction::None
         }
+    }
+}
+
+/// The picture of an archive that is being made. The teeth are the same as in [`Map`], and those of
+/// the data that comes later are grey.
+pub struct Trace {
+    pub count: usize,
+    /// How long the teeth are of which this is known, from 0 to 1.
+    pub shares: Vec<f32>,
+    /// Whether the last one is the current one.
+    pub is_running: bool,
+}
+
+impl<M> canvas::Program<M> for Trace {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let back = Path::rounded_rectangle(Point::ORIGIN, bounds.size(), 5.into());
+        frame.fill(&back, BACK);
+        let at = self.shares.len();
+        for i in 0..self.count {
+            let (share, color) = match self.shares.get(i) {
+                Some(share) => (*share, BRASS),
+                None if i == at && self.is_running => (1.0, SLIDER),
+                None => (1.0, REST),
+            };
+            tooth(&mut frame, i, share, bounds.height, color);
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Teeth that are all the same, for what a profile leaves.
+pub struct Sample {
+    pub share: f32,
+    pub is_on: bool,
+}
+
+impl<M> canvas::Program<M> for Sample {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let color = if self.is_on { BRASS } else { REST };
+        for i in 0..teeth(bounds.width + 1.0) {
+            tooth(&mut frame, i, self.share, bounds.height, color);
+        }
+        vec![frame.into_geometry()]
     }
 }

@@ -6,45 +6,57 @@
 
 mod app;
 mod archive;
+mod create;
 mod cut;
 mod disk;
 mod format;
 mod jobs;
 mod map;
+mod memory;
+mod pack;
 mod paths;
+mod program;
 mod rows;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_create;
 mod theme;
 mod view;
 
-use app::App;
 use iced::{Size, window};
+use program::Program;
 
 /// The size of the window when it opens.
 const SIZE: Size = Size::new(1280.0, 800.0);
 
 fn main() -> iced::Result {
     let start = std::env::args_os().nth(1).map(Into::into);
-    let mut program = iced::application(move || App::new(start.clone()), App::update, App::view)
-        .title(App::title)
-        .subscription(App::subscription)
-        .theme(|_: &App| theme::theme())
-        .default_font(theme::SANS)
-        .window(window::Settings {
-            size: SIZE,
-            min_size: Some(Size::new(920.0, 480.0)),
-            // The window has a title bar of its own, with the path and the search in it.
-            decorations: false,
-            icon: icon(),
-            platform_specific: platform(),
-            exit_on_close_request: false,
-            ..window::Settings::default()
-        });
+    let mut program = iced::daemon(
+        move || Program::new(start.clone()),
+        Program::update,
+        Program::view,
+    )
+    .title(Program::title)
+    .subscription(Program::subscription)
+    .theme(|_: &Program, _| theme::theme())
+    .default_font(theme::SANS);
     for font in theme::FONTS {
         program = program.font(font);
     }
     program.run()
+}
+
+/// What all windows have in common.
+fn window_settings() -> window::Settings {
+    window::Settings {
+        // The windows have title bars of their own.
+        decorations: false,
+        icon: icon(),
+        platform_specific: platform(),
+        exit_on_close_request: false,
+        ..window::Settings::default()
+    }
 }
 
 fn icon() -> Option<window::Icon> {

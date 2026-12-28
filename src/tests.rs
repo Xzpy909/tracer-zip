@@ -6,8 +6,8 @@ use crate::jobs::State;
 use crate::paths::Key;
 use archive_tracer::{FileOptions, ZipWriter};
 use extract_tracer::Existing;
-use iced::Task;
 use iced::futures::{StreamExt, executor::block_on};
+use iced::{Task, window};
 use iced_test::runtime::{Action, task::into_stream};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,12 +15,12 @@ use taf_tracer::{ArchiveWriter, WriteOptions};
 use tempfile::TempDir;
 
 /// Sends a message, and everything that comes of it.
-fn send(app: &mut App, message: Message) {
+pub fn send(app: &mut App, message: Message) {
     let task = app.update(message);
     settle(app, task);
 }
 
-fn settle(app: &mut App, task: Task<Message>) {
+pub fn settle(app: &mut App, task: Task<Message>) {
     let Some(mut stream) = into_stream(task) else {
         return;
     };
@@ -38,17 +38,17 @@ fn settle(app: &mut App, task: Task<Message>) {
     }
 }
 
-fn start(path: &Path) -> App {
-    let (mut app, task) = App::new(Some(path.to_owned()));
+pub fn start(path: &Path) -> App {
+    let (mut app, task) = App::new(window::Id::unique(), Some(path.to_owned()));
     settle(&mut app, task);
     app
 }
 
-fn names(app: &App) -> Vec<&str> {
+pub fn names(app: &App) -> Vec<&str> {
     app.shown_rows().map(|r| &r.key.name[..]).collect()
 }
 
-fn pick(app: &mut App, names: &[&str]) {
+pub fn pick(app: &mut App, names: &[&str]) {
     app.picked = app
         .shown_rows()
         .map(|r| r.key.clone())
@@ -62,14 +62,14 @@ fn enter(app: &mut App, name: &str) {
     send(app, Message::Enter(row));
 }
 
-const FILES: [(&str, &str); 4] = [
+pub const FILES: [(&str, &str); 4] = [
     ("Moonforge/levels/harbor.level", "water"),
     ("Moonforge/levels/deep/canal.level", "more water"),
     ("Moonforge/notes.txt", "a forge on the moon"),
     ("Moonforge/readme.txt", "read this"),
 ];
 
-fn zip(path: &Path, files: &[(&str, &str)]) {
+pub fn zip(path: &Path, files: &[(&str, &str)]) {
     let mut zip = ZipWriter::create(path).unwrap();
     for (name, data) in files {
         let options = FileOptions::default();
@@ -101,7 +101,7 @@ fn tar(path: &Path, files: &[(&str, &str)]) {
     fs::write(path, out).unwrap();
 }
 
-fn taf(path: &Path, password: Option<&str>) {
+pub fn taf(path: &Path, password: Option<&str>) {
     let folder = tempfile::tempdir().unwrap();
     write_files(folder.path());
     let mut options = WriteOptions::default();
@@ -114,7 +114,7 @@ fn taf(path: &Path, password: Option<&str>) {
     taf.finish().unwrap();
 }
 
-fn write_files(folder: &Path) {
+pub fn write_files(folder: &Path) {
     for (name, data) in FILES {
         let path = folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -122,7 +122,7 @@ fn write_files(folder: &Path) {
     }
 }
 
-fn read(path: PathBuf) -> String {
+pub fn read(path: PathBuf) -> String {
     fs::read_to_string(path).unwrap()
 }
 

@@ -3,6 +3,7 @@
 use super::{Part, icon_button, line, thin_scroll, word};
 use crate::app::{App, Dialog, Message, SECRET};
 use crate::cut::cut;
+use crate::disk::BIN;
 use crate::format;
 use crate::theme::{self, Icon, MONO, SANS, SANS_BOLD, icon};
 use extract_tracer::Existing;
@@ -101,15 +102,10 @@ impl App {
                     keys => format!("Delete {}?", format::count(keys.len(), "item")),
                 };
                 let them = if keys.len() == 1 { "it" } else { "them" };
-                let bin = if cfg!(windows) {
-                    "Recycle Bin"
-                } else {
-                    "trash"
-                };
                 let body = column![
                     text(question).size(13),
                     space().height(8),
-                    text(format!("You can get {them} back from the {bin}."))
+                    text(format!("You can get {them} back from the {BIN}."))
                         .size(13)
                         .color(theme::MUTED),
                     space().height(16),

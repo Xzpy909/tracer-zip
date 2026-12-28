@@ -125,6 +125,7 @@ impl Job {
                 }
             }
             State::Stopped => ("Stopped".into(), Mood::Plain),
+            State::Failed(Error::Locked) => ("Has a password".into(), Mood::Bad),
             State::Failed(_) => ("Failed".into(), Mood::Bad),
             State::Done(problems) if problems.is_empty() => match self.work {
                 Work::Test => ("No errors".into(), Mood::Good),
@@ -133,6 +134,8 @@ impl Job {
             State::Done(problems) => {
                 let text = if problems.iter().any(|p| p.is_damage) {
                     "Damaged".into()
+                } else if problems.iter().all(|p| p.is_locked) {
+                    "Has a password".into()
                 } else {
                     format::count(problems.len(), "problem")
                 };
@@ -147,6 +150,9 @@ impl Job {
             State::Failed(e) => Some((e.to_string(), Vec::new())),
             State::Done(problems) if !problems.is_empty() => {
                 let text = match self.work {
+                    Work::Test if problems.iter().all(|p| p.is_locked) => {
+                        "These have a password, so they could not be tested. All others are fine."
+                    }
                     Work::Test => "These are damaged or cannot be read. All others are fine.",
                     Work::Protect => {
                         "The archive is damaged already, so it did not get recovery data. It is as \

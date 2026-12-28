@@ -98,6 +98,95 @@ impl App {
                     ],
                 )
             }
+            Dialog::Space { needed, free, .. } => {
+                let body = column![
+                    text("There may not be enough space.").size(13),
+                    space().height(8),
+                    text(format!(
+                        "The files need {}, and {}. What does not fit would be left out.",
+                        format::size(*needed),
+                        // This is more exact than what the list of drives says.
+                        format_args!("{} are free", format::size(*free)),
+                    ))
+                    .size(13)
+                    .color(theme::MUTED),
+                    space().height(16),
+                ];
+                window(
+                    "Extract",
+                    "",
+                    body,
+                    vec![
+                        word(
+                            "Extract anyway",
+                            Some(Message::IgnoreSpace),
+                            theme::plain_button,
+                        ),
+                        word("Cancel", Some(Message::Cancel), theme::main_button),
+                    ],
+                )
+            }
+            Dialog::Edited {
+                names,
+                closes,
+                is_saving,
+            } => {
+                const MOST: usize = 5;
+                let (title, them, copies) = match &names[..] {
+                    [name] => (format!("You have changed {name}."), "it", "a copy"),
+                    _ => (
+                        format!("You have changed {}.", format::count(names.len(), "file")),
+                        "them",
+                        "copies",
+                    ),
+                };
+                let list = (names.len() > 1).then(|| {
+                    let rest = names.len().saturating_sub(MOST);
+                    let rest = (rest > 0).then(|| format!("and {rest} more"));
+                    let lines = names.iter().take(MOST).cloned().chain(rest);
+                    let lines =
+                        lines.map(|l| text(l).size(12).font(MONO).color(theme::SOFT).into());
+                    container(column(lines).spacing(4)).padding(iced::padding::bottom(8))
+                });
+                let body = column![
+                    text(title).size(13),
+                    space().height(8),
+                    list,
+                    text(format!(
+                        "Tracer Zip cannot put {them} back into the archive yet, but it can save \
+                         {copies} next to it. Otherwise, the changes are lost."
+                    ))
+                    .size(13)
+                    .color(theme::MUTED),
+                    space().height(16),
+                ];
+                let when_free = |message| (!is_saving).then_some(message);
+                let drop = if *closes {
+                    "Close without saving"
+                } else {
+                    "Do not save"
+                };
+                let save = if *is_saving { "Saving" } else { "Save copies" };
+                let save = if names.len() == 1 && !is_saving {
+                    "Save a copy"
+                } else {
+                    save
+                };
+                window(
+                    "Changed files",
+                    "",
+                    body,
+                    vec![
+                        word(
+                            "Cancel",
+                            when_free(Message::Cancel),
+                            theme::quiet_button(6.0),
+                        ),
+                        word(drop, when_free(Message::DropEdits), theme::plain_button),
+                        word(save, when_free(Message::SaveEdits), theme::main_button),
+                    ],
+                )
+            }
             Dialog::Delete(keys) => {
                 let question = match &keys[..] {
                     [key] => format!("Delete {}?", key.name),

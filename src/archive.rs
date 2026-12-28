@@ -1,6 +1,7 @@
 //! One interface for the archives of both libraries.
 
 use crate::paths::{Key, Part, parts};
+use crate::{disk, names};
 use archive_tracer as common;
 use extract_tracer::{
     Details, Existing, ExtractHandler, ExtractOptions, Extractor, Item, Kind, Stop,
@@ -19,6 +20,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// The longest target of a link that is read from the data of an entry.
 const MAX_TARGET: u64 = 1 << 16;
+
+/// How many times smaller than its files an archive may be. LZMA can reach about 7000.
+const MAX_RATIO: u64 = 10_000;
 
 /// What can go wrong with an archive or a folder. It can be cloned, so that it fits in a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,10 +201,14 @@ pub struct Archive {
     pub size: u64,
     pub packed: u64,
     pub has_password: bool,
+    /// Whether nothing can be read, because every file has a password that cannot be used.
+    pub is_locked: bool,
     pub has_recovery: bool,
     /// The folder that everything is in, if there is one.
     pub top: Option<String>,
     reader: Reader,
+    /// The name for a file that has none in the archive, which 7z allows.
+    nameless: String,
     /// How well each part of it is packed, for the last number of parts that was asked for.
     shares: Mutex<Vec<f32>>,
 }
@@ -231,6 +239,8 @@ pub struct Problem {
     pub path: String,
     pub what: String,
     pub is_damage: bool,
+    /// It has a password that cannot be used.
+    pub is_locked: bool,
 }
 
 impl Problem {
@@ -240,6 +250,7 @@ impl Problem {
             path: String::new(),
             what: what.into(),
             is_damage: true,
+            is_locked: false,
         }
     }
 
@@ -247,6 +258,7 @@ impl Problem {
     fn rest(error: &Error) -> Self {
         Problem {
             is_damage: matches!(error, Error::Damaged(_)),
+            is_locked: *error == Error::Locked,
             ..Problem::whole(format!("The rest of the archive: {error}"))
         }
     }
@@ -256,6 +268,7 @@ impl Problem {
             path: path.into(),
             what: error.to_string(),
             is_damage: matches!(error, Error::Damaged(_)),
+            is_locked: *error == Error::Locked,
         }
     }
 }
@@ -269,16 +282,25 @@ impl Archive {
             Some(p) => taf_tracer::Archive::from_reader_with_password(file, p, limits),
             None => taf_tracer::Archive::from_reader(file, limits),
         };
+        let has_password;
         let mut is_locked = false;
         let (format, reader) = match taf {
             Ok(a) => {
-                is_locked = a.is_encrypted();
+                has_password = a.is_encrypted();
                 (Format::Taf, Reader::Taf(a))
             }
             Err(taf_tracer::Error::NotAnArchive) => {
-                let mut a = common::Archive::open(path)?;
+                let mut limits = common::Limits::default();
+                // 7z packs empty disk images to less than a thousandth. Those that say how large
+                // they are, are compared with the free space before they are unpacked.
+                limits.max_ratio = Some(MAX_RATIO);
+                let mut a = common::Archive::open_with(path, limits)?;
                 // For tar archives, this is where they are read.
-                is_locked |= a.entries()?.iter().any(|e| e.encrypted);
+                let entries = a.entries()?;
+                has_password = entries.iter().any(|e| e.encrypted);
+                // Empty files have nothing to encrypt.
+                let mut full = entries.iter().filter(|e| e.is_file() && e.size != Some(0));
+                is_locked = has_password && full.all(|e| e.encrypted);
                 (a.format().into(), Reader::Common(Mutex::new(a)))
             }
             Err(e) => return Err(e.into()),
@@ -290,10 +312,13 @@ impl Archive {
             files: 0,
             size: 0,
             packed: stamp.len,
-            has_password: is_locked,
+            has_password,
+            is_locked,
             has_recovery: matches!(&reader, Reader::Taf(a) if a.has_recovery()),
             top: None,
             reader,
+            nameless: names::stem(&path.file_name().unwrap_or_default().to_string_lossy())
+                .to_owned(),
             shares: Mutex::new(Vec::new()),
         };
         let (mut files, mut size) = (0, 0u64);
@@ -338,7 +363,7 @@ impl Archive {
                 // They were read when this was opened, so there is no error any more.
                 for e in lock(a).entries().unwrap_or_default() {
                     f(Entry {
-                        path: &e.path,
+                        path: self.name_of(&e.path, e.is_dir()),
                         is_dir: e.is_dir(),
                         size: e.size,
                         packed: e.packed_size,
@@ -346,6 +371,14 @@ impl Archive {
                     });
                 }
             }
+        }
+    }
+
+    fn name_of<'a>(&'a self, path: &'a str, is_dir: bool) -> &'a str {
+        if path.is_empty() && !is_dir {
+            &self.nameless
+        } else {
+            path
         }
     }
 
@@ -408,6 +441,17 @@ impl Archive {
         count
     }
 
+    /// How large the files of this part are, as far as the archive says it.
+    pub fn size_of(&self, part: &Part) -> u64 {
+        let mut size = 0u64;
+        self.each(|e| {
+            if !e.is_dir && part.relative(e.path, false).is_some() {
+                size = size.saturating_add(e.size.unwrap_or(0));
+            }
+        });
+        size
+    }
+
     /// Unpacks a part of the archive. The paths of the files start in the folder of that part.
     pub fn extract(
         &self,
@@ -435,6 +479,7 @@ impl Archive {
         let options = ExtractOptions::default()
             .existing(existing)
             .keep_going(true)
+            .mark(disk::download_mark(&self.path).map(Into::into))
             .stop(stop.clone());
         let mut handler = Handler(progress);
         let mut x = Extractor::<Found, Error>::new(folder, &options)?;
@@ -445,7 +490,13 @@ impl Archive {
                 if x.is_stopped() {
                     break;
                 }
-                let Some(mut found) = walk.next()? else { break };
+                let Some(mut found) = walk.next()? else {
+                    // The list has more than this, so something would be missing.
+                    return Err(Error::Damaged("Some files are missing.".into()));
+                };
+                found.path = self
+                    .name_of(&found.path, found.kind == Kind::Directory)
+                    .to_owned();
                 let size = found.size;
                 if let Some(path) = part.relative(&found.path, found.kind == Kind::Directory) {
                     found.path = path;
@@ -483,6 +534,7 @@ impl Archive {
             path,
             what: reason.to_string(),
             is_damage: false,
+            is_locked: false,
         });
         // What the user chose to skip is not a problem.
         let mut problems: Vec<_> = skipped
@@ -540,12 +592,11 @@ impl Archive {
         if let Some(p) = problems.into_iter().next() {
             return Err(Error::Other(p.what));
         }
-        let path = folder.join(name);
-        if path.is_file() {
-            Ok(path)
-        } else {
-            Err(Error::other("The file could not be unpacked."))
-        }
+        // It has another name if the system does not allow this one, but it is the only one here.
+        let mut files = fs::read_dir(folder)?.flatten().map(|f| f.path());
+        files
+            .find(|f| f.is_file())
+            .ok_or_else(|| Error::other("The file could not be unpacked."))
     }
 }
 

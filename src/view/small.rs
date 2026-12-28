@@ -58,7 +58,7 @@ impl App {
     pub fn small_height(&self) -> f32 {
         let body = match &self.dialog {
             Some(Dialog::Password { .. }) => 109.0,
-            Some(Dialog::Existing(_)) => 94.0,
+            Some(Dialog::Existing(_) | Dialog::Space { .. }) => 94.0,
             Some(Dialog::Damaged(_)) => 109.0,
             Some(Dialog::Notice { lines, .. }) => match lines.len() {
                 // Its text can be two lines.

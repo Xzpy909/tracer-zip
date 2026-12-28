@@ -1,8 +1,9 @@
 //! Drives, places and changes on the disk.
 
 use crate::theme::Icon;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 #[derive(Clone, Debug)]
 pub struct Drive {
@@ -42,6 +43,58 @@ pub fn drives() -> Vec<Drive> {
 
 pub fn free_space(path: &Path) -> Option<u64> {
     fs4::available_space(path).ok()
+}
+
+/// How much space there is where this folder is or will be.
+pub fn space_for(folder: &Path) -> Option<u64> {
+    folder.ancestors().find(|p| p.is_dir()).and_then(free_space)
+}
+
+/// The mark that Windows gives to downloads, if this is one.
+pub fn download_mark(path: &Path) -> Option<Vec<u8>> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    let mut mark = Vec::new();
+    // Real ones are far shorter.
+    let file = File::open(stream).ok()?;
+    file.take(1 << 16).read_to_end(&mut mark).ok()?;
+    Some(mark)
+}
+
+/// Copies a file into a folder, without replacing anything there. Returns where the copy is.
+pub fn save_copy(file: &Path, folder: &Path) -> io::Result<PathBuf> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, ending) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (&name[..], ""),
+    };
+    let mut from = File::open(file)?;
+    let mut number = 1;
+    loop {
+        let note = match number {
+            1 => "edited".into(),
+            n => format!("edited {n}"),
+        };
+        let path = folder.join(format!("{stem} ({note}){ending}"));
+        let mut to = match File::create_new(&path) {
+            Ok(to) => to,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && number < 1000 => {
+                number += 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let copied = io::copy(&mut from, &mut to).and_then(|_| to.sync_all());
+        if let Err(e) = copied {
+            drop(to);
+            let _ = fs::remove_file(&path);
+            return Err(e);
+        }
+        return Ok(path);
+    }
 }
 
 /// The folders that people use most.

@@ -1084,7 +1084,7 @@ dependencies = [
 [[package]]
 name = "extract-tracer"
 version = "0.1.0"
-source = "git+https://github.com/Xzpy909/extract-tracer#c22632bdfc6dac252ad0700e6a2c9b1afe0438be"
+source = "git+https://github.com/Xzpy909/extract-tracer#a7d0fac0c72cb3b8df014621e4aea1067eae2d32"
 
 [[package]]
 name = "fastrand"

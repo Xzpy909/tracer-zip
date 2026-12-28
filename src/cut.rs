@@ -3,7 +3,7 @@
 use iced::advanced::text::{self, Paragraph as _, Renderer as _};
 use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Layout, Widget, layout, mouse, renderer};
-use iced::{Color, Element, Font, Length, Rectangle, Renderer, Size, Theme, alignment};
+use iced::{Color, Element, Font, Length, Point, Rectangle, Renderer, Size, Theme, alignment};
 use std::borrow::Cow;
 
 type Paragraph = <Renderer as text::Renderer>::Paragraph;
@@ -26,6 +26,13 @@ pub fn cut<'a>(text: impl Into<Cow<'a, str>>, size: f32, font: Font, color: Colo
 }
 
 const HEIGHT: f32 = 18.0;
+/// A space that is kept at the start and the end of a line.
+///
+/// Some letters, such as an f at the end, are a little wider than the space that they take. iced
+/// does not know that when it draws only what has changed, and leaves specks behind when the text
+/// moves. So each text is laid out with a space at both ends, where such letters have room. They
+/// stand outside of the bounds of the widget.
+const SPACE: char = '\u{a0}';
 
 #[derive(Default)]
 struct State {
@@ -34,12 +41,14 @@ struct State {
     width: f32,
     font: Option<(Font, f32)>,
     paragraph: Paragraph,
+    /// The width of the space at each end.
+    space: f32,
 }
 
 impl Cut<'_> {
     fn paragraph(&self, content: &str) -> Paragraph {
         Paragraph::with_text(text::Text {
-            content,
+            content: &format!("{SPACE}{content}{SPACE}"),
             bounds: Size::INFINITE,
             size: self.size.into(),
             line_height: text::LineHeight::Absolute(HEIGHT.into()),
@@ -51,6 +60,7 @@ impl Cut<'_> {
         })
     }
 
+    /// `width` includes the spaces.
     fn fitting(&self, width: f32) -> Paragraph {
         // Names can have line breaks on Unix, and archives can have anything.
         let line: String = self
@@ -99,17 +109,22 @@ impl<Message> Widget<Message, Theme, Renderer> for Cut<'_> {
         let width = limits.max().width;
         let font = Some((self.font, self.size));
         if state.text != self.text || state.width != width || state.font != font {
+            let space = self.paragraph("").min_width() / 2.0;
             *state = State {
                 text: self.text.to_string(),
                 width,
                 font,
-                paragraph: self.fitting(width),
+                paragraph: self.fitting(width + 2.0 * space),
+                space,
             };
         }
         layout::Node::new(limits.resolve(
             Length::Shrink,
             Length::Shrink,
-            Size::new(state.paragraph.min_width().ceil(), HEIGHT),
+            Size::new(
+                (state.paragraph.min_width() - 2.0 * state.space).ceil(),
+                HEIGHT,
+            ),
         ))
     }
 
@@ -125,8 +140,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Cut<'_> {
     ) {
         let state: &State = tree.state.downcast_ref();
         let bounds = layout.bounds();
-        if let Some(clip) = bounds.intersection(viewport) {
-            renderer.fill_paragraph(&state.paragraph, bounds.position(), self.color, clip);
+        if let Some(clip) = bounds.expand([0.0, state.space]).intersection(viewport) {
+            let position = Point::new(bounds.x - state.space, bounds.y);
+            renderer.fill_paragraph(&state.paragraph, position, self.color, clip);
         }
     }
 }

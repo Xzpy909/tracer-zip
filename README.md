@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/tracer-zip-logo-dark.svg">
+    <img src="assets/tracer-zip-logo-light.svg" alt="Tracer Zip" width="480">
+  </picture>
+</p>
+
 # Tracer Zip
  
 A fast file manager for archives, written in Rust, that needs little memory.

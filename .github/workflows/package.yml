@@ -19,27 +19,28 @@ jobs:
           $id = "{6B1F0C52-8E0D-4C7E-9A35-D2F47C10B8E4}"
           $t = "C:\try"; mkdir $t | Out-Null; mkdir "$t\Moonforge" | Out-Null; "a" > "$t\a.txt"
           copy target\debug\tracer_zip_menu.dll $t\menu.dll; copy target\debug\examples\show.exe $t
-          function Put($root, $type) {
-            $k = [Microsoft.Win32.Registry]::$root
-            $s = $k.CreateSubKey("Software\Classes\CLSID\$id"); $s.SetValue("", "Tracer Zip")
-            $s = $k.CreateSubKey("Software\Classes\CLSID\$id\InprocServer32"); $s.SetValue("", "$t\menu.dll"); $s.SetValue("ThreadingModel", "Apartment")
+          @'
+          $id = "{6B1F0C52-8E0D-4C7E-9A35-D2F47C10B8E4}"; $t = "C:\try"
+          $k = [Microsoft.Win32.Registry]::CurrentUser
+          $s = $k.CreateSubKey("Software\Classes\CLSID\$id"); $s.SetValue("", "Tracer Zip")
+          $s = $k.CreateSubKey("Software\Classes\CLSID\$id\InprocServer32"); $s.SetValue("", "$t\menu.dll"); $s.SetValue("ThreadingModel", "Apartment")
+          foreach ($type in "Directory", "*") {
             $s = $k.CreateSubKey("Software\Classes\$type\shellex\ContextMenuHandlers\Tracer Zip"); $s.SetValue("", $id)
           }
-          function Low {
-            Set-Content $t\low.cmd "whoami /groups | find `"Mandatory Label`" > $t\low.txt`r`n$t\show.exe $t\Moonforge >> $t\low.txt 2>&1`r`n$t\show.exe $t\a.txt >> $t\low.txt 2>&1"
-            Remove-Item $t\low.txt -ErrorAction Ignore
-            $a = New-ScheduledTaskAction -Execute "$t\low.cmd"
-            $p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
-            Register-ScheduledTask low -Action $a -Principal $p -Force | Out-Null
-            Start-ScheduledTask low; Start-Sleep 8; Get-Content $t\low.txt
-          }
-          function High { & $t\show.exe $t\Moonforge; & $t\show.exe $t\a.txt }
-          "==== whose shell"; Get-Process explorer -ErrorAction Ignore | Format-Table Id, SessionId; query user
-          reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
-          Put CurrentUser Directory; Put CurrentUser "*"
-          reg query HKCU\Software\Classes\Directory /s
-          "==== HKCU, high"; High
-          "==== HKCU, limited"; Low
-          Put LocalMachine Directory; Put LocalMachine "*"
-          "==== HKLM, high"; High
+          whoami; whoami /groups | findstr Mandatory
+          '@ | Set-Content $t\put.ps1
+          "==== whose shell"
+          "==== same user, high"; & $t\put.ps1; & $t\show.exe $t\Moonforge
+          "==== same user, medium"
+          copy $t\show.exe $t\medium.exe; icacls $t\medium.exe /setintegritylevel medium
+          & $t\medium.exe $t\Moonforge; & $t\medium.exe $t\a.txt
+          "==== normal user"
+          $w = "Tz1!" + [guid]::NewGuid().ToString("N").Substring(0, 12)
+          $pw = ConvertTo-SecureString $w -AsPlainText -Force
+          New-LocalUser calypso -Password $pw | Out-Null; Add-LocalGroupMember Users calypso -ErrorAction Ignore
+          mkdir $t\out | Out-Null; icacls $t\out /grant "calypso:(OI)(CI)F" | Out-Null
+          Set-Content $t\low.cmd "powershell -NoProfile -ExecutionPolicy Bypass -File $t\put.ps1 > $t\out\low.txt 2>&1`r`n$t\show.exe $t\Moonforge >> $t\out\low.txt 2>&1`r`n$t\show.exe $t\a.txt >> $t\out\low.txt 2>&1"
+          $c = [pscredential]::new("calypso", $pw)
+          $r = Start-Process cmd.exe "/c $t\low.cmd" -Credential $c -LoadUserProfile -WorkingDirectory $t -PassThru
+          $r.WaitForExit(40000); Get-Content $t\out\low.txt
           exit 0

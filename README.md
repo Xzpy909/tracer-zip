@@ -86,4 +86,8 @@ Low memory use is a goal from the start, and it will be measured for each releas
 - Archives are read and written in parts, and never loaded as a whole.
 - Folders and archives with very many files only draw the rows that are visible.
 - The strongest compression profiles need more memory. The program will show how much before it starts.
- 
+
+## Credit
+
+[NOTICE](NOTICE) says whom to give credit if you pass on Tracer Zip, and which work of others is in it.
+The installer adds it as `Notice.txt`.

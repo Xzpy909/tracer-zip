@@ -1,0 +1,22 @@
+Tracer Zip
+Copyright 2026 xzpy
+https://github.com/Xzpy909/tracer-zip
+
+The updater, the script that signs its releases and the installer for Windows are modelled on
+those of Membrane, and parts of them are taken from it.
+Copyright (c) 2026 Membrane contributors, under the MIT license (packaging/update/Membrane-MIT.txt).
+https://github.com/Nukvah/Membrane
+
+The program contains two fonts, reduced to some of their letters, under the SIL Open Font License 1.1
+(assets/fonts):
+Open Sans, Copyright 2020 The Open Sans Project Authors
+https://github.com/googlefonts/opensans
+JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors
+https://github.com/JetBrains/JetBrainsMono
+
+The name in the logo is drawn with the letters of Funnel Display.
+Copyright 2025 The Funnel Project Authors, under the SIL Open Font License 1.1
+https://github.com/Dicotype/Funnel
+
+The installer puts Licenses.txt next to the program. It has the full texts of the licenses above that
+belong to parts of the program, and those of all libraries that Tracer Zip is made with.

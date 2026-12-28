@@ -21,6 +21,8 @@ for font in OpenSans JetBrainsMono; do
     printf '\n%s\n\n' "---- The font $font ----" >> "$licenses"
     cat "$root/assets/fonts/$font-OFL.txt" >> "$licenses"
 done
+printf '\n%s\n\n' "---- Membrane, for parts of the updater and the installer ----" >> "$licenses"
+cat "$root/packaging/update/Membrane-MIT.txt" >> "$licenses"
 
 setup="$out/tracer-zip-$version-setup.exe"
 makensis -V2 -WX -DVERSION="$version" -DPROGRAM="$exe" -DMENU_LIBRARY="$menu" -DLICENSES="$licenses" -DOUTFILE="$setup" \

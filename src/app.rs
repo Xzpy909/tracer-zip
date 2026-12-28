@@ -126,6 +126,13 @@ enum Goal {
         /// Whether each archive gets a folder of its own there.
         is_many: bool,
     },
+    /// Open a file of an archive with another program.
+    Open {
+        archive: PathBuf,
+        inner: Vec<String>,
+        name: String,
+        outer: Place,
+    },
 }
 
 pub enum Dialog {
@@ -134,7 +141,8 @@ pub enum Dialog {
         verb: &'static str,
         secret: String,
         is_shown: bool,
-        is_wrong: bool,
+        /// What was wrong with the last password.
+        refusal: Option<Error>,
         is_checking: bool,
     },
     /// So many files are where new ones should go.
@@ -372,6 +380,7 @@ pub struct App {
     /// Tells results for the current goal from those that come too late.
     turn: u64,
     trying: Option<Password>,
+    insists: bool,
     pub dialog: Option<Dialog>,
     pub jobs: Vec<Job>,
     next_job: u64,
@@ -379,11 +388,22 @@ pub struct App {
     opened: Vec<Opened>,
 
     pub window: Size,
+    /// The height that a small window was given last.
+    wanted_height: f32,
     pub is_maximized: bool,
     modifiers: Modifiers,
     /// Whether a place was shown yet.
     has_started: bool,
     closing: Option<Instant>,
+}
+
+/// Whether to go on with a password that may be wrong. If only the files are affected, nobody
+/// can know this without trying, and they may be damaged with the right one.
+pub fn insists(refusal: &Option<Error>) -> bool {
+    matches!(
+        refusal,
+        Some(Error::WrongPasswordOrDamaged { is_listed: true })
+    )
 }
 
 /// Reads what a place has. This runs in the background.
@@ -529,12 +549,14 @@ impl App {
             goal: None,
             turn: 0,
             trying: None,
+            insists: false,
             dialog: None,
             jobs: Vec::new(),
             next_job: 0,
             temp: None,
             opened: Vec::new(),
             window: crate::SIZE,
+            wanted_height: 0.0,
             is_maximized: false,
             modifiers: Modifiers::default(),
             has_started: false,
@@ -574,9 +596,11 @@ impl App {
             return window::close(self.id);
         }
         let height = self.small_height();
-        if height == self.window.height {
+        // The window itself may still be on its way to that height.
+        if height == self.wanted_height {
             return Task::none();
         }
+        self.wanted_height = height;
         window::resize(self.id, Size::new(SMALL.width, height))
     }
 
@@ -780,11 +804,11 @@ impl App {
 
             Message::Secret(text) => {
                 if let Some(Dialog::Password {
-                    secret, is_wrong, ..
+                    secret, refusal, ..
                 }) = &mut self.dialog
                 {
                     *secret = text;
-                    *is_wrong = false;
+                    *refusal = None;
                 }
             }
             Message::ShowSecret => {
@@ -1096,6 +1120,7 @@ impl App {
                 path
             }
             Goal::Use { left, .. } => left.last()?,
+            Goal::Open { archive, .. } => archive,
             _ => return None,
         };
         Some(path.file_name()?.to_string_lossy().into_owned())
@@ -1109,8 +1134,12 @@ impl App {
     fn advance(&mut self) -> Task<Message> {
         self.turn += 1;
         let turn = self.turn;
-        let known = |path: &Path| self.kept.iter().find(|a| a.path == path).cloned();
-        match &mut self.goal {
+        let insists = std::mem::take(&mut self.insists);
+        let known = |path: &Path| {
+            let mut all = self.archive.iter().chain(&self.kept);
+            all.find(|a| a.path == path).cloned()
+        };
+        match &self.goal {
             None => Task::none(),
             Some(Goal::Visit(place, _)) => {
                 let place = place.clone();
@@ -1134,9 +1163,10 @@ impl App {
                 if let Some(path) = left.last().cloned() {
                     let archive = known(&path);
                     let password = self.password_for(&path);
-                    let open = move || match archive.filter(|a| a.is_current(&path)) {
-                        Some(a) => Ok(a),
-                        None => Archive::open(&path, password.as_ref()).map(Arc::new),
+                    let (part, target, is_many) = (part.clone(), target.clone(), *is_many);
+                    let open = move || {
+                        let part = |a: &Archive| extraction(a, part.as_ref(), &target, is_many).1;
+                        Archive::open_for(&path, archive, password.as_ref(), part, insists)
                     };
                     return in_background(open, move |r| Message::Opened(turn, r));
                 }
@@ -1145,7 +1175,10 @@ impl App {
                 }
                 let plan: Vec<_> = ready
                     .iter()
-                    .map(|a| extraction(a, part.as_ref(), target, *is_many))
+                    .map(|a| {
+                        let (to, part) = extraction(a, part.as_ref(), target, *is_many);
+                        (a.clone(), to, part)
+                    })
                     .collect();
                 let count = move || {
                     let mut need = Need {
@@ -1153,13 +1186,28 @@ impl App {
                         size: 0,
                         free: plan.first().and_then(|(_, to, _)| disk::space_for(to)),
                     };
-                    for (archive, to, part) in plan.iter().filter(|p| !p.0.is_locked) {
+                    for (archive, to, part) in &plan {
                         need.existing += archive.count_existing(to, part);
                         need.size = need.size.saturating_add(archive.size_of(part));
                     }
                     Ok(need)
                 };
                 in_background(count, move |r| Message::Counted(turn, r))
+            }
+            Some(Goal::Open {
+                archive: path,
+                inner,
+                name,
+                ..
+            }) => {
+                let (path, part) = (path.clone(), Part::file(inner.clone(), name));
+                let archive = known(&path);
+                let password = self.password_for(&path);
+                let open = move || {
+                    let part = |_: &Archive| part.clone();
+                    Archive::open_for(&path, archive, password.as_ref(), part, insists)
+                };
+                in_background(open, move |r| Message::Opened(turn, r))
             }
         }
     }
@@ -1172,6 +1220,13 @@ impl App {
             self.passwords.insert(archive.path.clone(), password);
         }
         self.trying = None;
+        // This one may have a password that the other one did not have.
+        if let Some(here) = &mut self.archive
+            && here.path == archive.path
+            && here.stamp == archive.stamp
+        {
+            *here = archive.clone();
+        }
         self.kept.retain(|a| a.path != archive.path);
         self.kept.push(archive.clone());
         if self.kept.len() > KEPT {
@@ -1183,15 +1238,15 @@ impl App {
     fn refused(&mut self, path: PathBuf, verb: &'static str, error: Error) -> Task<Message> {
         self.trying = None;
         match error {
-            Error::PasswordNeeded | Error::WrongPassword => {
+            e if e.is_about_password() => {
                 self.passwords.remove(&path);
                 if let Some(Dialog::Password {
-                    is_wrong,
+                    refusal,
                     is_checking,
                     ..
                 }) = &mut self.dialog
                 {
-                    *is_wrong = error == Error::WrongPassword;
+                    *refusal = Some(e).filter(|e| *e != Error::PasswordNeeded);
                     *is_checking = false;
                 } else {
                     self.dialog = Some(Dialog::Password {
@@ -1199,7 +1254,7 @@ impl App {
                         verb,
                         secret: String::new(),
                         is_shown: false,
-                        is_wrong: false,
+                        refusal: None,
                         is_checking: false,
                     });
                 }
@@ -1501,15 +1556,20 @@ impl App {
         // A folder without a path is meant to be here, and not where the program was started.
         let target = self.place.folder().join(target.trim());
         let goal = match (&self.place, &self.archive) {
-            (Place::Archive { inner, .. }, Some(archive)) => Goal::Use {
-                work: Work::Extract,
-                left: Vec::new(),
-                ready: vec![archive.clone()],
-                part: (!self.picked.is_empty())
-                    .then(|| Part::new(inner.clone(), Some(self.picked.clone()))),
-                target,
-                is_many: false,
-            },
+            (Place::Archive { inner, .. }, Some(archive)) => {
+                let part = (!self.picked.is_empty())
+                    .then(|| Part::new(inner.clone(), Some(self.picked.clone())));
+                let wanted = extraction(archive, part.as_ref(), &target, false).1;
+                let (left, ready) = left_or_ready(archive, &wanted);
+                Goal::Use {
+                    work: Work::Extract,
+                    left,
+                    ready,
+                    part,
+                    target,
+                    is_many: false,
+                }
+            }
             _ => {
                 let left = self.picked_paths();
                 Goal::Use {
@@ -1537,25 +1597,41 @@ impl App {
             return Task::none();
         }
         let (left, ready) = match &self.archive {
-            Some(archive) => (Vec::new(), vec![archive.clone()]),
+            Some(archive) => left_or_ready(archive, &Part::default()),
             None => (self.picked_paths(), Vec::new()),
         };
         self.pursue(Goal::Use {
             work: Work::Test,
             left,
             ready,
-            part: None,
+            part: Some(Part::default()),
             target: PathBuf::new(),
             is_many: false,
         })
     }
 
     fn opened(&mut self, result: Result<Arc<Archive>>) -> Task<Message> {
-        let Some(Goal::Use {
-            work, left, ready, ..
-        }) = &mut self.goal
-        else {
-            return Task::none();
+        let (work, left, ready) = match &mut self.goal {
+            Some(Goal::Use {
+                work, left, ready, ..
+            }) => (work, left, ready),
+            Some(Goal::Open { archive, .. }) => {
+                let path = archive.clone();
+                return match result {
+                    Ok(archive) => {
+                        self.keep(&archive);
+                        self.dialog = None;
+                        match self.goal.take() {
+                            Some(Goal::Open {
+                                inner, name, outer, ..
+                            }) => self.unpack(archive, inner, name, outer),
+                            _ => Task::none(),
+                        }
+                    }
+                    Err(e) => self.refused(path, "Open", e),
+                };
+            }
+            _ => return Task::none(),
         };
         match result {
             Ok(archive) => {
@@ -1595,12 +1671,6 @@ impl App {
             .iter()
             .map(|archive| {
                 let (id, stop, progress) = self.add_job(work, &archive.path, None);
-                if archive.is_locked {
-                    if let Some(job) = self.jobs.last_mut() {
-                        job.state = State::Failed(Error::Locked);
-                    }
-                    return Task::none();
-                }
                 if work == Work::Test {
                     let archive = archive.clone();
                     return in_background(
@@ -1608,7 +1678,8 @@ impl App {
                         move |r| Message::Tested(id, r),
                     );
                 }
-                let (archive, to, part) = extraction(archive, part.as_ref(), &target, is_many);
+                let (to, part) = extraction(archive, part.as_ref(), &target, is_many);
+                let archive = archive.clone();
                 let run = move || archive.extract(&to, &part, existing, &stop, &progress);
                 in_background(run, move |r| Message::Worked(id, r))
             })
@@ -1650,12 +1721,31 @@ impl App {
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
             return Task::none();
         };
+        let is_refused = match &result {
+            Ok(problems) => problems.iter().any(|p| p.is_locked),
+            Err(e) => e.is_about_password(),
+        };
+        let path = is_refused.then(|| job.archive.clone());
         job.state = match result {
             _ if job.stop.is_stopped() => State::Stopped,
             Ok(problems) => State::Done(problems),
             Err(e) => State::Failed(e),
         };
+        if let Some(path) = path {
+            self.forget_password(&path);
+        }
         self.close_if_ready()
+    }
+
+    /// Asks for the password again the next time. Not every format says at once that it is wrong,
+    /// and the files of an archive can have different ones.
+    fn forget_password(&mut self, path: &Path) {
+        self.passwords.remove(path);
+        for archive in self.archive.iter().chain(&self.kept) {
+            if archive.path == path {
+                archive.refuse();
+            }
+        }
     }
 
     fn worked(&mut self, id: u64, result: Result<Vec<Problem>>) -> Task<Message> {
@@ -1767,8 +1857,25 @@ impl App {
         else {
             return Task::none();
         };
-        let inner = inner.clone();
-        let outer = self.place.clone();
+        let (inner, outer) = (inner.clone(), self.place.clone());
+        if archive.refusal(&Part::file(inner.clone(), &name)).is_some() {
+            return self.pursue(Goal::Open {
+                archive: archive.path.clone(),
+                inner,
+                name,
+                outer,
+            });
+        }
+        self.unpack(archive, inner, name, outer)
+    }
+
+    fn unpack(
+        &mut self,
+        archive: Arc<Archive>,
+        inner: Vec<String>,
+        name: String,
+        outer: Place,
+    ) -> Task<Message> {
         let temp = match &self.temp {
             Some(t) => t,
             None => match tempfile::Builder::new().prefix("tracer-zip-").tempdir() {
@@ -1812,6 +1919,10 @@ impl App {
                 }
             }
             Err(e) => {
+                if e.is_about_password() {
+                    let path = self.jobs[at].archive.clone();
+                    self.forget_password(&path);
+                }
                 self.jobs[at].state = State::Failed(e);
                 Task::none()
             }
@@ -1824,6 +1935,7 @@ impl App {
         match &mut self.dialog {
             Some(Dialog::Password {
                 secret,
+                refusal,
                 is_checking,
                 ..
             }) => {
@@ -1831,6 +1943,7 @@ impl App {
                     return Task::none();
                 }
                 *is_checking = true;
+                self.insists = insists(refusal);
                 self.trying = Some(Password::from(&secret[..]));
                 self.advance()
             }
@@ -1983,11 +2096,11 @@ impl App {
 
 /// What to extract of an archive, and where to.
 fn extraction(
-    archive: &Arc<Archive>,
+    archive: &Archive,
     part: Option<&Part>,
     target: &Path,
     is_many: bool,
-) -> (Arc<Archive>, PathBuf, Part) {
+) -> (PathBuf, Part) {
     let folder = archive.path.parent().unwrap_or(Path::new(""));
     let target = folder.join(target);
     let to = if is_many {
@@ -1998,7 +2111,16 @@ fn extraction(
     };
     // If the archive has everything in one folder, that would only be a folder in a folder.
     let all = || Part::new(archive.top.iter().cloned().collect(), None);
-    (archive.clone(), to, part.cloned().unwrap_or_else(all))
+    (to, part.cloned().unwrap_or_else(all))
+}
+
+/// Whether an open archive has to be opened once more, because this part needs a password.
+fn left_or_ready(archive: &Arc<Archive>, part: &Part) -> (Vec<PathBuf>, Vec<Arc<Archive>>) {
+    if archive.refusal(part).is_some() {
+        (vec![archive.path.clone()], Vec::new())
+    } else {
+        (Vec::new(), vec![archive.clone()])
+    }
 }
 
 fn choose_folder(start: PathBuf) -> Task<Message> {

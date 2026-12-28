@@ -81,7 +81,7 @@ pub fn zip(path: &Path, files: &[(&str, &str)]) {
 }
 
 /// A tar archive, which archive-tracer cannot make yet.
-fn tar(path: &Path, files: &[(&str, &str)]) {
+pub fn tar(path: &Path, files: &[(&str, &str)]) {
     let mut out = Vec::new();
     for (name, data) in files {
         let mut head = [0; 512];
@@ -262,7 +262,10 @@ fn asks_for_a_password_once() {
     send(&mut app, Message::Confirm);
     assert!(matches!(
         app.dialog,
-        Some(Dialog::Password { is_wrong: true, .. })
+        Some(Dialog::Password {
+            refusal: Some(Error::WrongPassword),
+            ..
+        })
     ));
     send(&mut app, Message::Secret("moonlight".into()));
     send(&mut app, Message::Confirm);

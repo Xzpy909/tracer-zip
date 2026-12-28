@@ -465,6 +465,9 @@ impl App {
                 if a.has_password {
                     about += ", password";
                 }
+                if a.cut.is_some() {
+                    about += ", incomplete";
+                }
                 if a.has_recovery {
                     about += ", recovery data";
                 }

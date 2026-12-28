@@ -28,6 +28,20 @@ impl Part {
         Part { folder, picked }
     }
 
+    /// A single file in a folder.
+    pub fn file(folder: Vec<String>, name: &str) -> Self {
+        let key = Key {
+            name: name.to_owned(),
+            is_dir: false,
+        };
+        Part::new(folder, Some([key].into()))
+    }
+
+    /// Whether this is only some of what is in the folder.
+    pub fn is_picked(&self) -> bool {
+        self.picked.is_some()
+    }
+
     /// The path of an entry from the folder on, if it belongs to this part.
     pub fn relative(&self, path: &str, is_dir: bool) -> Option<String> {
         let path = self.inside(path)?;

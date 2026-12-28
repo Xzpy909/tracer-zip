@@ -27,6 +27,7 @@ Rust 1.92.
 - Add, delete and rename files in existing archives, if the format allows it.
 - Open a file from an archive without unpacking the rest, as far as the format allows it.
 - Test archives for damage.
+- Open TAF, ZIP, 7z and RAR archives that have a password.
 - Work in the background: the window stays usable, and every task shows its progress and can be
   stopped.
 - Take files that you drag into the window.

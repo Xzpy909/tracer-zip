@@ -1,7 +1,7 @@
 //! One interface for the archives of both libraries.
 
-use crate::paths::{Key, Part, parts};
-use crate::{disk, names};
+use crate::disk;
+use crate::paths::{Part, parts};
 use archive_tracer as common;
 use extract_tracer::{
     Details, Existing, ExtractHandler, ExtractOptions, Extractor, Item, Kind, Stop,
@@ -11,10 +11,8 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
-
-pub use taf_tracer::Password;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -24,6 +22,28 @@ const MAX_TARGET: u64 = 1 << 16;
 /// How many times smaller than its files an archive may be. LZMA can reach about 7000.
 const MAX_RATIO: u64 = 10_000;
 
+/// A password as someone typed it, for all formats.
+#[derive(Clone, Debug)]
+pub struct Password {
+    pub taf: taf_tracer::Password,
+    common: common::Password,
+}
+
+impl From<&str> for Password {
+    fn from(text: &str) -> Self {
+        let mut common = common::Password::new(text);
+        if !text.is_ascii() {
+            for bytes in disk::old_encodings(text) {
+                common = common.or_zip_bytes(bytes);
+            }
+        }
+        Password {
+            taf: text.into(),
+            common,
+        }
+    }
+}
+
 /// What can go wrong with an archive or a folder. It can be cloned, so that it fits in a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -31,8 +51,11 @@ pub enum Error {
     NotAnArchive,
     PasswordNeeded,
     WrongPassword,
-    /// There is a password, but not in a format for which that works.
-    Locked,
+    /// Not every format says whether a password is right.
+    WrongPasswordOrDamaged {
+        /// Whether only the files are affected, and not the list of them.
+        is_listed: bool,
+    },
     /// The archive is damaged. The text says how.
     Damaged(String),
     /// Only a newer version of Tracer Zip can open the archive.
@@ -44,6 +67,14 @@ impl Error {
     pub fn other(what: impl fmt::Display) -> Self {
         Error::Other(what.to_string())
     }
+
+    /// Whether another password could help.
+    pub fn is_about_password(&self) -> bool {
+        matches!(
+            self,
+            Error::PasswordNeeded | Error::WrongPassword | Error::WrongPasswordOrDamaged { .. }
+        )
+    }
 }
 
 impl fmt::Display for Error {
@@ -52,7 +83,9 @@ impl fmt::Display for Error {
             Error::NotAnArchive => "This is not an archive that Tracer Zip knows.",
             Error::PasswordNeeded => "This archive has a password.",
             Error::WrongPassword => "This is not the password of the archive.",
-            Error::Locked => "It has a password. For now, that only works with TAF archives.",
+            Error::WrongPasswordOrDamaged { .. } => {
+                "The password is wrong, or the archive is damaged."
+            }
             Error::TooNew => "It was made with a newer version of Tracer Zip.",
             Error::Damaged(what) | Error::Other(what) => what,
         })
@@ -78,7 +111,9 @@ impl From<common::Error> for Error {
         use common::Error as E;
         match e {
             E::UnknownFormat => Error::NotAnArchive,
-            E::Encrypted => Error::Locked,
+            E::Encrypted => Error::PasswordNeeded,
+            E::WrongPassword => Error::WrongPassword,
+            E::WrongPasswordOrDamaged => Error::WrongPasswordOrDamaged { is_listed: false },
             E::Corrupt(_) | E::Checksum => Error::Damaged(e.to_string()),
             e => Error::other(e),
         }
@@ -183,12 +218,14 @@ pub struct Entry<'a> {
     pub size: Option<u64>,
     pub packed: Option<u64>,
     pub modified: Option<SystemTime>,
+    /// Whether it needs a password that the archive can be opened without.
+    pub is_encrypted: bool,
 }
 
 enum Reader {
     Taf(taf_tracer::Archive),
     /// It is only locked for short moments, as it gives out its entries only to its owner.
-    Common(Mutex<common::Archive>),
+    Common(Box<Mutex<common::Archive>>),
 }
 
 /// An open archive. Only its list of files is in memory.
@@ -201,14 +238,14 @@ pub struct Archive {
     pub size: u64,
     pub packed: u64,
     pub has_password: bool,
-    /// Whether nothing can be read, because every file has a password that cannot be used.
-    pub is_locked: bool,
+    /// Why the files with a password cannot be read, if they cannot.
+    refusal: Mutex<Option<Error>>,
+    /// Why the list of files is not complete, if it is not.
+    pub cut: Option<Error>,
     pub has_recovery: bool,
     /// The folder that everything is in, if there is one.
     pub top: Option<String>,
     reader: Reader,
-    /// The name for a file that has none in the archive, which 7z allows.
-    nameless: String,
     /// How well each part of it is packed, for the last number of parts that was asked for.
     shares: Mutex<Vec<f32>>,
 }
@@ -239,7 +276,7 @@ pub struct Problem {
     pub path: String,
     pub what: String,
     pub is_damage: bool,
-    /// It has a password that cannot be used.
+    /// Another password could help.
     pub is_locked: bool,
 }
 
@@ -258,7 +295,7 @@ impl Problem {
     fn rest(error: &Error) -> Self {
         Problem {
             is_damage: matches!(error, Error::Damaged(_)),
-            is_locked: *error == Error::Locked,
+            is_locked: error.is_about_password(),
             ..Problem::whole(format!("The rest of the archive: {error}"))
         }
     }
@@ -268,22 +305,25 @@ impl Problem {
             path: path.into(),
             what: error.to_string(),
             is_damage: matches!(error, Error::Damaged(_)),
-            is_locked: *error == Error::Locked,
+            is_locked: error.is_about_password(),
         }
     }
 }
 
 impl Archive {
+    /// Opens an archive to look at it. That can work without the password for its files, and then
+    /// [`refusal`](Self::refusal) says so.
     pub fn open(path: &Path, password: Option<&Password>) -> Result<Self> {
         let stamp = Stamp::of(path)?;
         let file = File::open(path)?;
         let limits = taf_tracer::Limits::default();
         let taf = match password {
-            Some(p) => taf_tracer::Archive::from_reader_with_password(file, p, limits),
+            Some(p) => taf_tracer::Archive::from_reader_with_password(file, &p.taf, limits),
             None => taf_tracer::Archive::from_reader(file, limits),
         };
         let has_password;
-        let mut is_locked = false;
+        let mut refusal = None;
+        let mut cut = None;
         let (format, reader) = match taf {
             Ok(a) => {
                 has_password = a.is_encrypted();
@@ -294,14 +334,23 @@ impl Archive {
                 // 7z packs empty disk images to less than a thousandth. Those that say how large
                 // they are, are compared with the free space before they are unpacked.
                 limits.max_ratio = Some(MAX_RATIO);
-                let mut a = common::Archive::open_with(path, limits)?;
+                let mut options = common::OpenOptions::default().limits(limits);
+                options.password = password.map(|p| p.common.clone());
+                let mut a = common::Archive::open_with(path, options)?;
                 // For tar archives, this is where they are read.
-                let entries = a.entries()?;
-                has_password = entries.iter().any(|e| e.encrypted);
-                // Empty files have nothing to encrypt.
-                let mut full = entries.iter().filter(|e| e.is_file() && e.size != Some(0));
-                is_locked = has_password && full.all(|e| e.encrypted);
-                (a.format().into(), Reader::Common(Mutex::new(a)))
+                has_password = a.known_entries()?.iter().any(|e| e.encrypted);
+                cut = a.entries().err().map(Error::from);
+                if has_password {
+                    refusal = match a.check_password() {
+                        Ok(()) => None,
+                        Err(common::Error::Io(e)) => return Err(e.into()),
+                        Err(common::Error::WrongPasswordOrDamaged) => {
+                            Some(Error::WrongPasswordOrDamaged { is_listed: true })
+                        }
+                        Err(e) => Some(e.into()),
+                    };
+                }
+                (a.format().into(), Reader::Common(Box::new(Mutex::new(a))))
             }
             Err(e) => return Err(e.into()),
         };
@@ -313,12 +362,11 @@ impl Archive {
             size: 0,
             packed: stamp.len,
             has_password,
-            is_locked,
+            refusal: Mutex::new(refusal),
+            cut,
             has_recovery: matches!(&reader, Reader::Taf(a) if a.has_recovery()),
             top: None,
             reader,
-            nameless: names::stem(&path.file_name().unwrap_or_default().to_string_lossy())
-                .to_owned(),
             shares: Mutex::new(Vec::new()),
         };
         let (mut files, mut size) = (0, 0u64);
@@ -341,6 +389,47 @@ impl Archive {
         Ok(archive)
     }
 
+    /// Opens an archive to use the files of a part of it, or takes one that is open. Without the
+    /// right password for them, this is an error, unless someone `insists` on it.
+    pub fn open_for(
+        path: &Path,
+        known: Option<Arc<Archive>>,
+        password: Option<&Password>,
+        part: impl Fn(&Archive) -> Part,
+        insists: bool,
+    ) -> Result<Arc<Archive>> {
+        let known = known.filter(|a| {
+            a.is_current(path) && (password.is_none() || a.refusal(&part(a)).is_none())
+        });
+        let archive = match known {
+            Some(a) => a,
+            None => Arc::new(Archive::open(path, password)?),
+        };
+        match archive.refusal(&part(&archive)) {
+            Some(e) if !(insists && password.is_some()) => Err(e),
+            Some(_) => {
+                *lock(&archive.refusal) = None;
+                Ok(archive)
+            }
+            None => Ok(archive),
+        }
+    }
+
+    /// Why this part cannot be read, if it needs another password.
+    pub fn refusal(&self, part: &Part) -> Option<Error> {
+        let refusal = lock(&self.refusal).clone()?;
+        let mut is_needed = false;
+        self.each(|e| {
+            is_needed |= e.is_encrypted && part.relative(e.path, e.is_dir).is_some();
+        });
+        is_needed.then_some(refusal)
+    }
+
+    /// Asks for a password again the next time, because this one was wrong after all.
+    pub fn refuse(&self) {
+        *lock(&self.refusal) = Some(Error::PasswordNeeded);
+    }
+
     pub fn is_current(&self, path: &Path) -> bool {
         self.path == path && Stamp::of(path).is_ok_and(|s| s == self.stamp)
     }
@@ -356,29 +445,23 @@ impl Archive {
                         size: Some(e.size),
                         packed: None,
                         modified: e.modified,
+                        is_encrypted: false,
                     });
                 }
             }
             Reader::Common(a) => {
                 // They were read when this was opened, so there is no error any more.
-                for e in lock(a).entries().unwrap_or_default() {
+                for e in lock(a).known_entries().unwrap_or_default() {
                     f(Entry {
-                        path: self.name_of(&e.path, e.is_dir()),
+                        path: &e.path,
                         is_dir: e.is_dir(),
                         size: e.size,
                         packed: e.packed_size,
                         modified: e.modified,
+                        is_encrypted: e.encrypted,
                     });
                 }
             }
-        }
-    }
-
-    fn name_of<'a>(&'a self, path: &'a str, is_dir: bool) -> &'a str {
-        if path.is_empty() && !is_dir {
-            &self.nameless
-        } else {
-            path
         }
     }
 
@@ -494,9 +577,6 @@ impl Archive {
                     // The list has more than this, so something would be missing.
                     return Err(Error::Damaged("Some files are missing.".into()));
                 };
-                found.path = self
-                    .name_of(&found.path, found.kind == Kind::Directory)
-                    .to_owned();
                 let size = found.size;
                 if let Some(path) = part.relative(&found.path, found.kind == Kind::Directory) {
                     found.path = path;
@@ -542,6 +622,9 @@ impl Archive {
             .collect();
         problems.extend(report.failed.iter().map(|(p, e)| Problem::new(p, e)));
         problems.extend(report.ended_early.iter().map(Problem::rest));
+        if report.ended_early.is_none() && !report.stopped && !part.is_picked() {
+            problems.extend(self.cut.iter().map(Problem::rest));
+        }
         Ok(problems)
     }
 
@@ -583,14 +666,14 @@ impl Archive {
         stop: &Stop,
         progress: &Progress,
     ) -> Result<PathBuf> {
-        let key = Key {
-            name: name.to_owned(),
-            is_dir: false,
-        };
-        let part = Part::new(inner.to_vec(), Some([key].into()));
+        let part = Part::file(inner.to_vec(), name);
         let problems = self.extract(folder, &part, Existing::Replace, stop, progress)?;
         if let Some(p) = problems.into_iter().next() {
-            return Err(Error::Other(p.what));
+            return Err(if p.is_locked {
+                Error::WrongPasswordOrDamaged { is_listed: true }
+            } else {
+                Error::Other(p.what)
+            });
         }
         // It has another name if the system does not allow this one, but it is the only one here.
         let mut files = fs::read_dir(folder)?.flatten().map(|f| f.path());

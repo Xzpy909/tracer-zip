@@ -107,7 +107,13 @@ jobs:
           function Menu($file, $entry) {
             $lines = .\show.exe $file $entry
             if ($LASTEXITCODE) {
-              reg query HKCU\Software\Classes /s /f "tracer-zip-menu.dll"
+              $lines | Out-Host
+              reg query HKCU\Software\Classes /s /f "Tracer Zip" | Out-Host
+              reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v EnableLUA | Out-Host
+              whoami /groups | Select-String "Mandatory" | Out-Host
+              cmd /c "runas /trustlevel:0x20000 `"cmd /c .\show.exe \`"$file\`" > low.txt 2>&1`"" | Out-Host
+              Start-Sleep 5
+              Get-Content low.txt -ErrorAction Continue | Out-Host
               throw "The menu does not work for $file"
             }
             $lines

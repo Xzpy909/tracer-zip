@@ -5,7 +5,9 @@
 
 #[cfg(windows)]
 fn main() -> windows::core::Result<()> {
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    };
     use windows::Win32::UI::Shell::{
         BHID_SFUIObject, CMF_NORMAL, CMINVOKECOMMANDINFO, IContextMenu, IShellItem,
         SHCreateItemFromParsingName,
@@ -14,7 +16,7 @@ fn main() -> windows::core::Result<()> {
         CreatePopupMenu, GetMenuItemCount, GetMenuItemID, GetMenuStringW, GetSubMenu, HMENU,
         MF_BYPOSITION, SW_SHOWNORMAL,
     };
-    use windows::core::{HSTRING, PCSTR};
+    use windows::core::{GUID, HSTRING, PCSTR, Result};
 
     /// Everything in a menu, with the numbers for choosing it.
     fn list(menu: HMENU, depth: usize, found: &mut Vec<(usize, String, u32)>) {
@@ -48,8 +50,18 @@ fn main() -> windows::core::Result<()> {
         let mut found = Vec::new();
         list(menu, 0, &mut found);
         // Only our own entries are of interest.
-        let start = found.iter().position(|(_, text, _)| text == "Tracer Zip");
-        let start = start.expect("Tracer Zip is not in the menu");
+        let Some(start) = found.iter().position(|(_, text, _)| text == "Tracer Zip") else {
+            for (_, text, _) in found.iter().filter(|(depth, ..)| *depth == 0) {
+                println!("{text}");
+            }
+            let id = GUID::from_u128(0x6b1f0c52_8e0d_4c7e_9a35_d2f47c10b8e4);
+            let own: Result<IContextMenu> = CoCreateInstance(&id, None, CLSCTX_INPROC_SERVER);
+            println!(
+                "Tracer Zip is not in the menu. Loading it: {:?}",
+                own.map(|_| "works")
+            );
+            std::process::exit(1);
+        };
         let own: Vec<_> = found[start + 1..].iter().take_while(|e| e.0 > 0).collect();
         for (depth, text, _) in &own {
             println!("{}{}", "  ".repeat(*depth), text.replace('\t', " | "));

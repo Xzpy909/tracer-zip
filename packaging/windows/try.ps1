@@ -26,6 +26,9 @@ function Run($path, $arguments) {
 Check "it installs" ((Run $setup "/S") -eq 0)
 Check "the program is there" (Test-Path $exe)
 Check "the shortcut is there" (Test-Path $menu)
+Check "it says whom to credit" ((Get-Content "$folder\Notice.txt" -Raw) -match "Copyright 2026 xzpy")
+Check "our own license is there" ((Get-Content "$folder\Licenses.txt" -Raw) -match "Copyright \(c\) 2026 xzpy")
+Check "the license of Membrane is there" ((Get-Content "$folder\Licenses.txt" -Raw) -match "Membrane contributors")
 
 # .taf files, as the Explorer sees them
 Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives @"

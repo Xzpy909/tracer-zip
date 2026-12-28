@@ -86,4 +86,12 @@ Low memory use is a goal from the start, and it will be measured for each releas
 - Archives are read and written in parts, and never loaded as a whole.
 - Folders and archives with very many files only draw the rows that are visible.
 - The strongest compression profiles need more memory. The program will show how much before it starts.
- 
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.
+
+If you pass on Tracer Zip, please give credit: keep the copyright line and the text of the license that
+you chose. With the Apache License, [NOTICE](NOTICE) belongs to it too. It also says which work of others
+is in Tracer Zip. The installer adds it as `Notice.txt`, and all licenses as `Licenses.txt`.

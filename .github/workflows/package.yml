@@ -97,7 +97,7 @@ jobs:
           $command = "/c pwsh -NoProfile -ExecutionPolicy Bypass -File $try\try.ps1 > $try\log.txt 2>&1"
           $p = Start-Process cmd.exe $command -Credential $user -LoadUserProfile -WorkingDirectory $try -PassThru
           $null = $p.Handle
-          $ended = $p.WaitForExit(300000)
+          $ended = $p.WaitForExit(240000)
           Get-Content $try\log.txt
           if (-not $ended) { throw "It does not end" }
           exit $p.ExitCode

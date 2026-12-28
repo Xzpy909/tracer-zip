@@ -553,6 +553,9 @@ impl Create {
         // It can also have finished just before it was stopped.
         let is_fine = matches!(&result, Ok(r) if r.left_out == 0 && r.not_deleted.is_none());
         let closes = run.stopped.is_some() || run.closes && is_fine;
+        if let Ok(report) = &result {
+            self.target = report.path.to_string_lossy().into_owned();
+        }
         self.step = Step::Over { run, result };
         if closes {
             window::close(self.id)

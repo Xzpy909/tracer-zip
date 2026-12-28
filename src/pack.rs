@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::SystemTime;
 use taf_tracer::{ArchiveWriter, Recovery, WriteOptions};
+use tempfile::TempPath;
 
 /// Pictures, sound and video that are packed already. Others, such as WAV, get a lot smaller.
 const MEDIA: &str = "jpg jpeg jxl png gif webp heic avif mp3 ogg opus flac m4a aac wma \
@@ -177,6 +178,8 @@ pub struct Order {
 /// How it went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
+    /// Where the archive is. It has another name if something else had that one in the meantime.
+    pub path: PathBuf,
     pub files: u64,
     pub read: u64,
     pub size: u64,
@@ -707,7 +710,7 @@ pub fn pack(order: &Order, control: &Control) -> Result<Report> {
         // The archive has to be on the disk before the original files go.
         File::options().write(true).open(&temp.path)?.sync_all()?;
     }
-    fs::rename(&temp.path, &order.target)?;
+    let path = put(&temp.path, order)?;
     control.live().temp = None;
 
     let mut not_deleted = None;
@@ -722,7 +725,7 @@ pub fn pack(order: &Order, control: &Control) -> Result<Report> {
             Some("The archive was not tested.".into())
         } else if left_out > 0 {
             Some("Some of the files are not in the archive.".into())
-        } else if is_inside(&order.target, &order.sources) {
+        } else if is_inside(&path, &order.sources) {
             Some("The archive is in the same folder.".into())
         } else if is_changed() {
             Some("Some of the files have changed.".into())
@@ -731,12 +734,38 @@ pub fn pack(order: &Order, control: &Control) -> Result<Report> {
         };
     }
     Ok(Report {
+        path,
         files,
         read,
         size,
         left_out,
         not_deleted,
     })
+}
+
+/// Gives the finished archive its name. If something nobody knows of has that name now, both stay.
+fn put(temp: &Path, order: &Order) -> io::Result<PathBuf> {
+    if order.is_replacing {
+        fs::rename(temp, &order.target)?;
+        return Ok(order.target.clone());
+    }
+    let mut path = order.target.clone();
+    let mut temp = TempPath::try_from_path(temp)?;
+    for number in 2.. {
+        match temp.persist_noclobber(&path) {
+            Ok(()) => break,
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists && number < 1000 => {
+                temp = e.path;
+            }
+            Err(e) => return Err(e.error),
+        }
+        let name = order.target.file_name().unwrap_or_default();
+        let name = name.to_string_lossy();
+        let ending = Format::of(&name).map_or(0, |f| f.ending().len());
+        let (stem, ending) = name.split_at(name.len() - ending);
+        path.set_file_name(format!("{stem} {number}{ending}"));
+    }
+    Ok(path)
 }
 
 /// Whether a file is one of these, or in one of these folders.

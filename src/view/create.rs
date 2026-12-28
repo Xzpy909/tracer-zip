@@ -203,8 +203,8 @@ impl Create {
             }))
         });
         let warning = self.deletes().then(|| {
-            if self.has_password() {
-                text("Without the password, they are lost.")
+            if is_taf {
+                text("TAF can still change. Keep another copy.")
                     .size(13)
                     .color(theme::WARM)
             } else {

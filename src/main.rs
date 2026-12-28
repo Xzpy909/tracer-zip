@@ -28,6 +28,8 @@ mod tests_command;
 #[cfg(test)]
 mod tests_create;
 #[cfg(test)]
+mod tests_failures;
+#[cfg(test)]
 mod tests_repair;
 #[cfg(test)]
 mod tests_update;

@@ -274,6 +274,10 @@ impl Program {
         let dialog = self.manager.as_mut().map(|app| &mut app.dialog);
         match (&message, dialog) {
             (M::Go, _) if self.updater.is_ready() => {
+                let is_asking = |app: &mut App| app.ask_about_edits(false);
+                if !self.is_working() && self.manager.as_mut().is_some_and(is_asking) {
+                    return Task::none();
+                }
                 let here = self.manager.as_ref();
                 let here = here.map(|app| app.place.folder().to_owned());
                 if !self.is_working() && self.updater.install_now(here) {

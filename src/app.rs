@@ -139,6 +139,19 @@ pub enum Dialog {
     },
     /// So many files are where new ones should go.
     Existing(u64),
+    /// There is less space than the files need.
+    Space {
+        needed: u64,
+        free: u64,
+        existing: u64,
+    },
+    /// These files were opened from an archive and changed, and would be lost now.
+    Edited {
+        names: Vec<String>,
+        /// Whether the window closes afterwards.
+        closes: bool,
+        is_saving: bool,
+    },
     Delete(Vec<Key>),
     /// Only a newer version of the program can open the archive with this name.
     TooNew(String),
@@ -176,6 +189,29 @@ impl Damage {
     }
 }
 
+/// A file that was unpacked to open it with another program.
+struct Opened {
+    path: PathBuf,
+    stamp: Stamp,
+    /// The folder that its archive is in.
+    home: PathBuf,
+}
+
+impl Opened {
+    fn is_edited(&self) -> bool {
+        Stamp::of(&self.path).is_ok_and(|s| s != self.stamp)
+    }
+}
+
+/// What extracting would mean for the disk.
+#[derive(Clone, Copy, Debug)]
+pub struct Need {
+    /// How many files are there already.
+    pub existing: u64,
+    pub size: u64,
+    pub free: Option<u64>,
+}
+
 /// What was read to show a place.
 #[derive(Clone, Debug)]
 pub struct Loaded {
@@ -209,7 +245,7 @@ pub enum Message {
     Up,
     Loaded(u64, Result<Loaded>),
     Opened(u64, Result<Arc<Archive>>),
-    Counted(u64, Result<u64>),
+    Counted(u64, Result<Need>),
     Drives(Vec<Drive>),
     // The list
     Search(String),
@@ -242,6 +278,13 @@ pub enum Message {
     ShowSecret,
     Confirm,
     Existing(Existing),
+    /// Extracts although there seems to be too little space.
+    IgnoreSpace,
+    /// Copies changed files next to their archives.
+    SaveEdits,
+    DropEdits,
+    /// Which files were copied, and what they were like then. The error is about the next one.
+    EditsSaved(Vec<(PathBuf, Stamp)>, Option<Error>),
     Cancel,
     Deleted(Result<()>),
     Launched(Result<()>),
@@ -333,6 +376,7 @@ pub struct App {
     pub jobs: Vec<Job>,
     next_job: u64,
     temp: Option<tempfile::TempDir>,
+    opened: Vec<Opened>,
 
     pub window: Size,
     pub is_maximized: bool,
@@ -489,6 +533,7 @@ impl App {
             jobs: Vec::new(),
             next_job: 0,
             temp: None,
+            opened: Vec::new(),
             window: crate::SIZE,
             is_maximized: false,
             modifiers: Modifiers::default(),
@@ -573,6 +618,9 @@ impl App {
             }
             Message::Maximize => return window::toggle_maximize(self.id),
             Message::Close => {
+                if self.closing.is_none() && self.ask_about_edits(true) {
+                    return Task::none();
+                }
                 for job in &self.jobs {
                     job.stop.stop();
                 }
@@ -631,8 +679,7 @@ impl App {
             Message::Loaded(turn, result) if turn == self.turn => return self.loaded(result),
             Message::Opened(turn, result) if turn == self.turn => return self.opened(result),
             Message::Counted(turn, result) if turn == self.turn => match result {
-                Ok(0) => return self.start_jobs(Existing::KeepBoth),
-                Ok(n) => self.dialog = Some(Dialog::Existing(n)),
+                Ok(need) => return self.counted(need),
                 Err(e) => self.give_up("Cannot extract", &e),
             },
             Message::Loaded(..) | Message::Opened(..) | Message::Counted(..) => {}
@@ -749,6 +796,31 @@ impl App {
             Message::Existing(existing) => {
                 self.dialog = None;
                 return self.start_jobs(existing);
+            }
+            Message::IgnoreSpace => {
+                if let Some(Dialog::Space { existing, .. }) = self.dialog.take() {
+                    return self.ask_about_existing(existing);
+                }
+            }
+            Message::SaveEdits => return self.save_edits(),
+            Message::DropEdits => {
+                // If they change again, that is new.
+                for opened in &mut self.opened {
+                    opened.stamp = Stamp::of(&opened.path).unwrap_or(opened.stamp);
+                }
+                return self.go_on_after_edits();
+            }
+            Message::EditsSaved(saved, error) => {
+                for (path, stamp) in saved {
+                    let opened = self.opened.iter_mut().find(|o| o.path == path);
+                    if let Some(opened) = opened {
+                        opened.stamp = stamp;
+                    }
+                }
+                match error {
+                    None => return self.go_on_after_edits(),
+                    Some(e) => self.notice("Cannot save", e.to_string()),
+                }
             }
             Message::Cancel => self.cancel(),
             Message::Deleted(result) => {
@@ -1076,8 +1148,16 @@ impl App {
                     .map(|a| extraction(a, part.as_ref(), target, *is_many))
                     .collect();
                 let count = move || {
-                    let counts = plan.iter().map(|(a, to, part)| a.count_existing(to, part));
-                    Ok(counts.sum())
+                    let mut need = Need {
+                        existing: 0,
+                        size: 0,
+                        free: plan.first().and_then(|(_, to, _)| disk::space_for(to)),
+                    };
+                    for (archive, to, part) in plan.iter().filter(|p| !p.0.is_locked) {
+                        need.existing += archive.count_existing(to, part);
+                        need.size = need.size.saturating_add(archive.size_of(part));
+                    }
+                    Ok(need)
                 };
                 in_background(count, move |r| Message::Counted(turn, r))
             }
@@ -1445,6 +1525,13 @@ impl App {
         self.pursue(goal)
     }
 
+    /// Does everything up to the point where it is known what extracting needs.
+    #[cfg(test)]
+    pub fn prepare_extract(&mut self, target: PathBuf) {
+        self.own_target = Some(target.to_string_lossy().into_owned());
+        let _ = self.extract();
+    }
+
     fn test(&mut self) -> Task<Message> {
         if !self.can_extract() {
             return Task::none();
@@ -1508,6 +1595,12 @@ impl App {
             .iter()
             .map(|archive| {
                 let (id, stop, progress) = self.add_job(work, &archive.path, None);
+                if archive.is_locked {
+                    if let Some(job) = self.jobs.last_mut() {
+                        job.state = State::Failed(Error::Locked);
+                    }
+                    return Task::none();
+                }
                 if work == Work::Test {
                     let archive = archive.clone();
                     return in_background(
@@ -1714,6 +1807,7 @@ impl App {
                     };
                     self.visit(place, Step::New)
                 } else {
+                    self.note_opened(path.clone(), &outer);
                     launch(path)
                 }
             }
@@ -1758,7 +1852,114 @@ impl App {
                 Task::none()
             }
             // These have no answer that is right for everyone.
-            Some(Dialog::Existing(_) | Dialog::TooNew(_) | Dialog::News) | None => Task::none(),
+            Some(
+                Dialog::Existing(_)
+                | Dialog::Space { .. }
+                | Dialog::Edited { .. }
+                | Dialog::TooNew(_)
+                | Dialog::News,
+            )
+            | None => Task::none(),
+        }
+    }
+
+    /// Remembers a file that another program opens now, to see later whether it was changed.
+    pub fn note_opened(&mut self, path: PathBuf, outer: &Place) {
+        if let Ok(stamp) = Stamp::of(&path) {
+            let home = outer.folder().to_owned();
+            self.opened.push(Opened { path, stamp, home });
+        }
+    }
+
+    /// Asks about what is in the way of extracting, or starts it.
+    pub fn counted(&mut self, need: Need) -> Task<Message> {
+        match need.free {
+            Some(free) if free < need.size => {
+                self.dialog = Some(Dialog::Space {
+                    needed: need.size,
+                    free,
+                    existing: need.existing,
+                });
+                Task::none()
+            }
+            _ => self.ask_about_existing(need.existing),
+        }
+    }
+
+    fn ask_about_existing(&mut self, count: u64) -> Task<Message> {
+        if count == 0 {
+            return self.start_jobs(Existing::KeepBoth);
+        }
+        self.dialog = Some(Dialog::Existing(count));
+        Task::none()
+    }
+
+    /// Asks what to do with files that were opened from an archive and changed, because they are
+    /// deleted when the window closes. Returns whether there are any.
+    pub fn ask_about_edits(&mut self, closes: bool) -> bool {
+        let is_saving = matches!(
+            self.dialog,
+            Some(Dialog::Edited {
+                is_saving: true,
+                ..
+            })
+        );
+        if is_saving {
+            return true;
+        }
+        let edited = self.opened.iter().filter(|o| o.is_edited());
+        let names = edited.map(|o| o.path.file_name().unwrap_or_default());
+        let names: Vec<_> = names.map(|n| n.to_string_lossy().into_owned()).collect();
+        if names.is_empty() {
+            return false;
+        }
+        self.cancel();
+        self.dialog = Some(Dialog::Edited {
+            names,
+            closes,
+            is_saving: false,
+        });
+        true
+    }
+
+    fn save_edits(&mut self) -> Task<Message> {
+        let Some(Dialog::Edited { is_saving, .. }) = &mut self.dialog else {
+            return Task::none();
+        };
+        if std::mem::replace(is_saving, true) {
+            return Task::none();
+        }
+        let edited = self.opened.iter().filter(|o| o.is_edited());
+        let files: Vec<_> = edited.map(|o| (o.path.clone(), o.home.clone())).collect();
+        in_background(
+            move || {
+                let mut saved = Vec::new();
+                for (file, home) in files {
+                    // It can change once more while it is copied.
+                    let stamp = Stamp::of(&file);
+                    match stamp.and_then(|s| disk::save_copy(&file, &home).map(|_| s)) {
+                        Ok(stamp) => saved.push((file, stamp)),
+                        Err(e) => {
+                            let name = file.file_name().unwrap_or_default().to_string_lossy();
+                            let error = Error::Other(format!("{name}: {e}"));
+                            return Ok((saved, Some(error)));
+                        }
+                    }
+                }
+                Ok((saved, None))
+            },
+            |result| match result {
+                Ok((saved, error)) => Message::EditsSaved(saved, error),
+                Err(e) => Message::EditsSaved(Vec::new(), Some(e)),
+            },
+        )
+    }
+
+    /// Closes the window, if that is why someone was asked about their changes.
+    fn go_on_after_edits(&mut self) -> Task<Message> {
+        match self.dialog.take() {
+            Some(Dialog::Edited { closes: true, .. }) => self.handle(Message::Close),
+            _ => self.refresh(),
         }
     }
 

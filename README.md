@@ -31,6 +31,17 @@ Rust 1.92.
   stopped.
 - Take files that you drag into the window.
  
+## Updates
+ 
+Once a day, Tracer Zip asks GitHub whether there is a newer version. It downloads the update, checks its
+signature, and asks before it installs anything. A click on the version at the bottom left changes this
+or turns it off. Nothing about you or your files is sent. A copy that was not installed with the
+installer only tells you that there is a new version.
+ 
+If a `.taf` archive is too new to open, Tracer Zip says so and offers to look for an update.
+ 
+`packaging/update/README.md` says how releases are made.
+ 
 ## Formats
  
 | Format | Open | Make |

@@ -3,6 +3,7 @@
 mod create;
 mod dialogs;
 mod list;
+mod update;
 
 use crate::app::{App, Message, Place, SEARCH};
 use crate::cut::cut;
@@ -10,6 +11,7 @@ use crate::disk;
 use crate::format;
 use crate::jobs::{Job, Mood};
 use crate::theme::{self, Icon, MONO, SANS, SANS_BOLD, icon};
+use crate::updater::Updater;
 use iced::widget::{
     Space, button, column, container, mouse_area, progress_bar, row, scrollable, space, stack,
     text, text_input, tooltip,
@@ -21,18 +23,23 @@ use std::borrow::Cow;
 type Part<'a, M = Message> = Element<'a, M>;
 
 impl App {
-    pub fn view(&self) -> Part<'_> {
+    pub fn view<'a>(&'a self, updater: &'a Updater) -> Part<'a> {
         let mut main = column![self.tools(), self.list()].width(Fill);
         if let Some(archive) = &self.archive {
             main = main.push(line()).push(self.map(archive));
         }
-        let body = row![self.side(), upright_line(), main].height(Fill);
+        let body = row![self.side(updater), upright_line(), main].height(Fill);
         let window = column![self.top(), line(), body, line(), self.foot()];
         let window = container(window)
             .style(theme::fill(theme::BACK))
             .width(Fill)
             .height(Fill);
-        stack![window, self.dialog(), (!self.is_maximized).then(edges)].into()
+        stack![
+            window,
+            self.dialog(updater),
+            (!self.is_maximized).then(edges)
+        ]
+        .into()
     }
 
     /// The title bar, with the path and the search.
@@ -214,7 +221,7 @@ impl App {
     }
 
     /// The places, the drives and the tasks.
-    fn side(&self) -> Part<'_> {
+    fn side<'a>(&'a self, updater: &'a Updater) -> Part<'a> {
         let here = match &self.place {
             Place::Folder(path) => Some(path),
             Place::Archive { .. } => None,
@@ -255,6 +262,7 @@ impl App {
                 .padding(iced::padding::horizontal(8).bottom(10)),
             );
         }
+        side = side.push(line()).push(update::card(updater));
         container(side)
             .style(theme::fill(theme::PANEL))
             .height(Fill)

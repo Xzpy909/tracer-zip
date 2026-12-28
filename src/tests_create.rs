@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 /// What comes of a task, without what is for the window.
-fn results<M: Send + 'static>(task: Task<M>) -> Vec<M> {
+pub fn results<M: Send + 'static>(task: Task<M>) -> Vec<M> {
     let Some(stream) = into_stream(task) else {
         return Vec::new();
     };
@@ -374,7 +374,7 @@ fn manager(program: &Program) -> &App {
 #[test]
 fn goes_from_the_file_manager_to_the_new_archive() {
     let dir = folder();
-    let (mut program, task) = Program::new(Some(dir.path().to_owned()));
+    let (mut program, task) = Program::new(Some(dir.path().to_owned()), false);
     for message in results(task) {
         send_all(&mut program, message);
     }

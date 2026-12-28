@@ -10,6 +10,9 @@ publish = false
 
 [dependencies]
 archive-tracer = { git = "https://github.com/Xzpy909/archive-tracer" }
+# The same one that ureq uses for its connections. It checks the signatures of updates.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
+base64 = "0.22"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7"
 extract-tracer = { git = "https://github.com/Xzpy909/extract-tracer" }
@@ -29,9 +32,12 @@ iced = { version = "0.14", default-features = false, features = [
 opener = "0.9"
 png = "0.18"
 rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 taf-tracer = { git = "https://github.com/Xzpy909/taf-tracer" }
 tempfile = "3.27"
 trash = "5.4"
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

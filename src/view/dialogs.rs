@@ -6,12 +6,13 @@ use crate::cut::cut;
 use crate::disk::BIN;
 use crate::format;
 use crate::theme::{self, Icon, MONO, SANS, SANS_BOLD, icon};
+use crate::updater::Updater;
 use extract_tracer::Existing;
 use iced::widget::{button, column, container, mouse_area, opaque, row, space, text, text_input};
 use iced::{Center, Color, Fill};
 
 impl App {
-    pub(super) fn dialog(&self) -> Option<Part<'_>> {
+    pub(super) fn dialog<'a>(&'a self, updater: &'a Updater) -> Option<Part<'a>> {
         let dialog = match self.dialog.as_ref()? {
             Dialog::Password {
                 path,
@@ -120,6 +121,9 @@ impl App {
                     ],
                 )
             }
+            Dialog::TooNew(name) => super::update::too_new(name, updater),
+            Dialog::News => super::update::news(updater),
+            Dialog::About => super::update::about(updater),
             Dialog::Notice {
                 title,
                 text: about,
@@ -166,7 +170,7 @@ impl App {
     }
 }
 
-fn window<'a>(
+pub(super) fn window<'a>(
     title: &'a str,
     name: impl Into<std::borrow::Cow<'a, str>>,
     body: impl Into<Part<'a>>,

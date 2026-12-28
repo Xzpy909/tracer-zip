@@ -21,7 +21,11 @@ mod rows;
 mod tests;
 #[cfg(test)]
 mod tests_create;
+#[cfg(test)]
+mod tests_update;
 mod theme;
+mod update;
+mod updater;
 mod view;
 
 use iced::{Size, window};
@@ -31,9 +35,11 @@ use program::Program;
 const SIZE: Size = Size::new(1280.0, 800.0);
 
 fn main() -> iced::Result {
-    let start = std::env::args_os().nth(1).map(Into::into);
+    let start = std::env::args_os().nth(1);
+    let is_updated = start.as_ref().is_some_and(|s| s == "--after-update");
+    let start = start.filter(|_| !is_updated).map(Into::into);
     let mut program = iced::daemon(
-        move || Program::new(start.clone()),
+        move || Program::new(start.clone(), is_updated),
         Program::update,
         Program::view,
     )

@@ -27,6 +27,8 @@ Rust 1.92.
 - Add, delete and rename files in existing archives, if the format allows it.
 - Open a file from an archive without unpacking the rest, as far as the format allows it.
 - Test archives for damage.
+- Open TAF, ZIP, 7z and RAR archives that have a password.
+- Open archives that are split into several files, from any of them.
 - Work in the background: the window stays usable, and every task shows its progress and can be
   stopped.
 - Take files that you drag into the window.
@@ -60,7 +62,9 @@ If a `.taf` archive is too new to open, Tracer Zip says so and offers to look fo
 | ZIP | yes | yes |
 | 7z | yes | no |
 | tar, also as `.tar.gz` and `.tar.xz` | yes | yes |
+| `.tar.bz2` and `.tar.zst` | yes | no |
 | gzip and xz | yes | yes |
+| bzip2 and Zstandard | yes | no |
 | RAR | yes | no |
  
 `.taf` is our own format, made for storage. To send files to other people, use ZIP or another common

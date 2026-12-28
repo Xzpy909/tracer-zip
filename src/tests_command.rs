@@ -1,6 +1,7 @@
 //! What the menu of Windows starts: the commands, and their small windows.
 
 use crate::app::{App, Dialog, Message, SMALL, Small, To};
+use crate::archive::Error;
 use crate::command::Command;
 use crate::create::{Create, Step, There};
 use crate::jobs::State;
@@ -101,7 +102,10 @@ fn small_windows_ask_for_the_password() {
     send(&mut app, Message::Confirm);
     assert!(matches!(
         app.dialog,
-        Some(Dialog::Password { is_wrong: true, .. })
+        Some(Dialog::Password {
+            refusal: Some(Error::WrongPassword),
+            ..
+        })
     ));
     send(&mut app, Message::Secret("anvil".into()));
     send(&mut app, Message::Confirm);

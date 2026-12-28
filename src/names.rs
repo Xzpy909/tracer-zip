@@ -3,11 +3,16 @@
 use std::path::{Path, PathBuf};
 
 /// The endings of the archives that can be opened. The longer ones come first.
-const ARCHIVES: [(&str, &str); 13] = [
+const ARCHIVES: [(&str, &str); 20] = [
     (".tar.gz", "tar.gz"),
     (".tar.xz", "tar.xz"),
+    (".tar.bz2", "tar.bz2"),
+    (".tar.zst", "tar.zst"),
     (".tgz", "tar.gz"),
     (".txz", "tar.xz"),
+    (".tbz2", "tar.bz2"),
+    (".tbz", "tar.bz2"),
+    (".tzst", "tar.zst"),
     (".taf", "TAF"),
     (".zip", "ZIP"),
     (".7z", "7z"),
@@ -15,12 +20,14 @@ const ARCHIVES: [(&str, &str); 13] = [
     (".tar", "tar"),
     (".gz", "gzip"),
     (".xz", "xz"),
+    (".bz2", "bzip2"),
+    (".zst", "zstd"),
     (".cbz", "ZIP"),
     (".cbr", "RAR"),
 ];
 
 /// The ending of the name of an archive, and the name of the format.
-pub fn archive_ending(name: &str) -> Option<(&'static str, &'static str)> {
+fn archive_ending(name: &str) -> Option<(&'static str, &'static str)> {
     ARCHIVES.into_iter().find(|(ending, _)| {
         name.len()
             .checked_sub(ending.len())
@@ -29,15 +36,50 @@ pub fn archive_ending(name: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The name of an archive without its ending, and the name of the format. This also knows the parts of
+/// archives that are split, such as `Whiplash.7z.001`, `Whiplash.part1.rar` and `Whiplash.z01`.
+fn archive_name(name: &str) -> Option<(&str, &'static str)> {
+    if let Some((ending, format)) = archive_ending(name) {
+        let start = &name[..name.len() - ending.len()];
+        let part = start.trim_end_matches(|c: char| c.is_ascii_digit());
+        let whole = part
+            .len()
+            .checked_sub(5)
+            .filter(|_| format == "RAR" && part.len() < start.len())
+            .filter(|at| {
+                part.get(*at..)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(".part"))
+            });
+        return Some((whole.map_or(start, |at| &start[..at]), format));
+    }
+    let (start, ending) = name.rsplit_once('.')?;
+    let is_number = |s: &str| s.len() >= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    if is_number(ending) && ending.len() >= 3 {
+        let (ending, format) = archive_ending(start)?;
+        return Some((&start[..start.len() - ending.len()], format));
+    }
+    let format = match ending.chars().next()?.to_ascii_lowercase() {
+        'z' => "ZIP",
+        'r' => "RAR",
+        _ => return None,
+    };
+    is_number(&ending[1..]).then_some((start, format))
+}
+
+/// The name of the format, if this is the name of an archive.
+pub fn archive_format(name: &str) -> Option<&'static str> {
+    archive_name(name).map(|(_, format)| format)
+}
+
 pub fn is_archive_name(path: &Path) -> bool {
     path.file_name()
-        .is_some_and(|n| archive_ending(&n.to_string_lossy()).is_some())
+        .is_some_and(|n| archive_format(&n.to_string_lossy()).is_some())
 }
 
 /// The name of an archive without its ending, for the folder that it is extracted to.
 pub fn stem(name: &str) -> &str {
-    let stem = match archive_ending(name) {
-        Some((ending, _)) => &name[..name.len() - ending.len()],
+    let stem = match archive_name(name) {
+        Some((stem, _)) => stem,
         None => name.rsplit_once('.').map_or(name, |(stem, _)| stem),
     };
     // Windows cannot have folders whose names end like this.
@@ -86,6 +128,15 @@ mod tests {
         assert_eq!(stem("notes. .zip"), "notes");
         assert_eq!(stem(".zip"), "archive");
         assert_eq!(stem("Moonforge.pak"), "Moonforge");
+        for name in ["7z.001", "zip.012", "part2.rar", "PART10.RAR", "z01", "r00"] {
+            let name = format!("Whiplash.{name}");
+            assert_eq!(stem(&name), "Whiplash");
+            assert!(is_archive_name(Path::new(&name)), "{name}");
+        }
+        for name in ["Whiplash.001", "Whiplash.z", "Whiplash.r1", "Whiplash.é01"] {
+            assert!(!is_archive_name(Path::new(name)), "{name}");
+        }
+        assert_eq!(stem("Whiplash part2.rar"), "Whiplash part2");
         // The end of this is not at the start of a letter.
         assert_eq!(archive_ending("é7z"), None);
     }

@@ -125,7 +125,7 @@ impl Job {
                 }
             }
             State::Stopped => ("Stopped".into(), Mood::Plain),
-            State::Failed(Error::Locked) => ("Has a password".into(), Mood::Bad),
+            State::Failed(e) if e.is_about_password() => ("Could not decrypt".into(), Mood::Bad),
             State::Failed(_) => ("Failed".into(), Mood::Bad),
             State::Done(problems) if problems.is_empty() => match self.work {
                 Work::Test => ("No errors".into(), Mood::Good),
@@ -135,7 +135,7 @@ impl Job {
                 let text = if problems.iter().any(|p| p.is_damage) {
                     "Damaged".into()
                 } else if problems.iter().all(|p| p.is_locked) {
-                    "Has a password".into()
+                    "Could not decrypt".into()
                 } else {
                     format::count(problems.len(), "problem")
                 };
@@ -151,7 +151,7 @@ impl Job {
             State::Done(problems) if !problems.is_empty() => {
                 let text = match self.work {
                     Work::Test if problems.iter().all(|p| p.is_locked) => {
-                        "These have a password, so they could not be tested. All others are fine."
+                        "These could not be decrypted. All others are fine."
                     }
                     Work::Test => "These are damaged or cannot be read. All others are fine.",
                     Work::Protect => {

@@ -64,6 +64,46 @@ pub fn download_mark(path: &Path) -> Option<Vec<u8>> {
     Some(mark)
 }
 
+/// A text as older programs on this computer would store it, as far as they could.
+#[cfg(windows)]
+pub fn old_encodings(text: &str) -> Vec<Vec<u8>> {
+    use std::ptr::null;
+    use windows_sys::Win32::Globalization::{
+        CP_ACP, CP_OEMCP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
+    };
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let mut found = Vec::new();
+    for page in [CP_OEMCP, CP_ACP] {
+        // No encoding of Windows has more than four bytes for one of these.
+        let mut bytes = vec![0; wide.len() * 4];
+        let mut is_lossy = 0;
+        #[allow(unsafe_code)]
+        // SAFETY: both lengths are those of the buffers, and `is_lossy` outlives the call.
+        let len = unsafe {
+            WideCharToMultiByte(
+                page,
+                WC_NO_BEST_FIT_CHARS,
+                wide.as_ptr(),
+                wide.len() as i32,
+                bytes.as_mut_ptr(),
+                bytes.len() as i32,
+                null(),
+                &mut is_lossy,
+            )
+        };
+        bytes.truncate(len.max(0) as usize);
+        if is_lossy == 0 && !bytes.is_empty() && !found.contains(&bytes) {
+            found.push(bytes);
+        }
+    }
+    found
+}
+
+#[cfg(not(windows))]
+pub fn old_encodings(_: &str) -> Vec<Vec<u8>> {
+    Vec::new()
+}
+
 /// Copies a file into a folder, without replacing anything there. Returns where the copy is.
 pub fn save_copy(file: &Path, folder: &Path) -> io::Result<PathBuf> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();

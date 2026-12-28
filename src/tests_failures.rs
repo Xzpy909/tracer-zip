@@ -1,11 +1,10 @@
 //! What must not happen to someone's files, and what is said when something does not work.
 
-use crate::app::{App, Dialog, Message, Small, To};
-use crate::archive::{Archive, Error};
+use crate::app::{App, Dialog, Message};
+use crate::archive::Archive;
 use crate::disk;
-use crate::jobs::State;
 use crate::pack::{Format, Order, Profile, put};
-use crate::tests::{FILES, folder, pick, read, send, settle, start, zip};
+use crate::tests::{folder, pick, read, send, start};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -96,47 +95,6 @@ fn changes_that_cannot_be_saved_stay() {
     assert!(notes.exists());
     send(&mut app, Message::Close);
     assert!(edited(&app).is_some());
-}
-
-/// Marks all files of a ZIP archive as encrypted, or only the first one.
-fn encrypt(path: &Path, is_all: bool) {
-    let mut data = fs::read(path).unwrap();
-    for (start, flags) in [(b"PK\x03\x04", 6), (b"PK\x01\x02", 8)] {
-        let places: Vec<_> = (0..data.len() - 4)
-            .filter(|i| data[*i..].starts_with(start))
-            .collect();
-        for at in places.into_iter().take(if is_all { usize::MAX } else { 1 }) {
-            data[at + flags] |= 1;
-        }
-    }
-    fs::write(path, data).unwrap();
-}
-
-#[test]
-fn says_that_there_is_a_password() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("Calypso.zip");
-    zip(&path, &FILES);
-    encrypt(&path, true);
-    for small in [Small::Extract(To::Folder), Small::Test] {
-        let id = iced::window::Id::unique();
-        let (mut app, task) = App::small(id, small, vec![path.clone()]);
-        settle(&mut app, task);
-        assert!(matches!(app.jobs[0].state, State::Failed(Error::Locked)));
-        assert_eq!(app.jobs[0].outcome().0, "Has a password");
-    }
-    // There is no empty folder.
-    assert!(!dir.path().join("Calypso").exists());
-
-    zip(&path, &FILES);
-    encrypt(&path, false);
-    let mut app = start(&path);
-    send(&mut app, Message::Test);
-    assert_eq!(app.jobs[0].outcome().0, "Has a password");
-    assert!(app.jobs[0].details().unwrap().0.contains("password"));
-    send(&mut app, Message::Extract);
-    let there = fs::read_dir(dir.path().join("Calypso")).unwrap().count();
-    assert_eq!(there, 3);
 }
 
 #[test]

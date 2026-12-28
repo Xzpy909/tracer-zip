@@ -2,7 +2,7 @@
 
 use crate::archive::Archive;
 use crate::format::compare;
-use crate::names::archive_ending;
+use crate::names::archive_format;
 use crate::paths::{Key, parts};
 use crate::theme::Icon;
 use std::cmp::Ordering;
@@ -32,7 +32,7 @@ impl Row {
     }
 
     pub fn is_archive(&self) -> bool {
-        !self.key.is_dir && archive_ending(&self.key.name).is_some()
+        !self.key.is_dir && archive_format(&self.key.name).is_some()
     }
 
     /// How much is left after packing, from 0 to 1.
@@ -83,7 +83,7 @@ pub fn archive_icon(format: &str) -> Icon {
 }
 
 fn kind_of(name: &str) -> (Icon, String) {
-    if let Some((_, format)) = archive_ending(name) {
+    if let Some(format) = archive_format(name) {
         return (archive_icon(format), format!("{format} archive"));
     }
     let ending = name.rsplit_once('.').map_or("", |(_, e)| e);

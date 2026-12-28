@@ -1,7 +1,7 @@
 //! The small windows over the file manager.
 
 use super::{Part, icon_button, line, thin_scroll, word};
-use crate::app::{App, Dialog, Message, SECRET};
+use crate::app::{App, Dialog, Message, SECRET, insists};
 use crate::cut::cut;
 use crate::disk::BIN;
 use crate::format;
@@ -20,10 +20,14 @@ impl App {
                 verb,
                 secret,
                 is_shown,
-                is_wrong,
+                refusal,
                 is_checking,
             } => {
-                let edge = if *is_wrong { theme::WARM } else { theme::EDGE };
+                let edge = if refusal.is_some() {
+                    theme::WARM
+                } else {
+                    theme::EDGE
+                };
                 let field = text_input("Password", secret)
                     .id(SECRET)
                     .secure(!*is_shown)
@@ -44,11 +48,7 @@ impl App {
                     .width(34)
                     .height(30)
                     .padding(0);
-                let note = if *is_wrong {
-                    "This is not the password of the archive."
-                } else {
-                    ""
-                };
+                let note = refusal.as_ref().map(|e| e.to_string()).unwrap_or_default();
                 let body = column![
                     text("This archive has a password.").size(13),
                     space().height(8),
@@ -58,7 +58,13 @@ impl App {
                     space().height(12),
                 ];
                 let send = (!secret.is_empty() && !is_checking).then_some(Message::Confirm);
-                let label = if *is_checking { "Checking" } else { verb };
+                let label = if *is_checking {
+                    "Checking".into()
+                } else if insists(refusal) {
+                    format!("{verb} anyway")
+                } else {
+                    (*verb).to_owned()
+                };
                 window(
                     verb,
                     path.file_name().unwrap_or_default().to_string_lossy(),

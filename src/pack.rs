@@ -1070,7 +1070,7 @@ fn write_taf(
         .profile(order.profile.taf())
         .block_size(order.profile.block())
         .max_memory(limit(crate::memory::free()));
-    options.password = order.password.clone();
+    options.password = order.password.as_ref().map(|p| p.taf.clone());
     let out = Blocks {
         file: File::create(&temp.path)?,
         control,

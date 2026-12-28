@@ -1,0 +1,62 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      # A problem on one system says nothing about the other.
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: rustup update stable && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked --no-fail-fast
+      - run: cargo build --release --locked
+
+      # The tests have no window, so this looks whether there is one, and what is in it.
+      - name: Start the program
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = Start-Process target\release\tracer-zip.exe -ArgumentList "$pwd" -PassThru
+          Start-Sleep 6
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $size = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $size.Width, $size.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+          $image.Save("$pwd\window.png")
+          $app.Refresh()
+          if ($app.HasExited) { throw "It ended with the code $($app.ExitCode)" }
+          "Memory: {0:N0} MB, of its own: {1:N0} MB" -f ($app.WorkingSet64 / 1MB), ($app.PrivateMemorySize64 / 1MB)
+          Stop-Process $app
+
+      - uses: actions/upload-artifact@v5
+        if: runner.os == 'Windows'
+        with:
+          name: Tracer Zip
+          path: |
+            target/release/tracer-zip.exe
+            window.png

@@ -198,7 +198,7 @@ pub fn clean(folder: &Path) {
     }
 }
 
-/// Deletes programs that the installer has replaced while they were still running.
+/// Deletes what the installer has replaced while it was still in use.
 pub fn clean_replaced() {
     let Some(folder) = std::env::current_exe()
         .ok()
@@ -210,8 +210,8 @@ pub fn clean_replaced() {
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = file.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("replaced-") && name.ends_with(".exe") {
-            // It stays if it is still running.
+        if name.starts_with("replaced-") {
+            // It stays if it is still in use.
             let _ = fs::remove_file(file.path());
         }
     }

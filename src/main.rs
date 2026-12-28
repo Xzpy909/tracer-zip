@@ -6,6 +6,7 @@
 
 mod app;
 mod archive;
+mod command;
 mod create;
 mod cut;
 mod disk;
@@ -13,13 +14,17 @@ mod format;
 mod jobs;
 mod map;
 mod memory;
+mod names;
 mod pack;
 mod paths;
 mod program;
 mod repair;
 mod rows;
+mod sums;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_command;
 #[cfg(test)]
 mod tests_create;
 #[cfg(test)]
@@ -31,6 +36,7 @@ mod update;
 mod updater;
 mod view;
 
+use command::Command;
 use iced::{Size, window};
 use program::Program;
 
@@ -38,11 +44,9 @@ use program::Program;
 const SIZE: Size = Size::new(1280.0, 800.0);
 
 fn main() -> iced::Result {
-    let start = std::env::args_os().nth(1);
-    let is_updated = start.as_ref().is_some_and(|s| s == "--after-update");
-    let start = start.filter(|_| !is_updated).map(Into::into);
+    let command = Command::read(std::env::args_os().skip(1), std::io::stdin());
     let mut program = iced::daemon(
-        move || Program::new(start.clone(), is_updated),
+        move || Program::new(command.clone()),
         Program::update,
         Program::view,
     )

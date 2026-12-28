@@ -12,7 +12,8 @@ use iced::widget::{button, column, container, mouse_area, opaque, row, space, te
 use iced::{Center, Color, Fill};
 
 impl App {
-    pub(super) fn dialog<'a>(&'a self, updater: &'a Updater) -> Option<Part<'a>> {
+    /// The dialog, if there is one.
+    pub(super) fn dialog_box<'a>(&'a self, updater: &'a Updater) -> Option<Part<'a>> {
         let dialog = match self.dialog.as_ref()? {
             Dialog::Password {
                 path,
@@ -177,6 +178,12 @@ impl App {
                 )
             }
         };
+        Some(dialog)
+    }
+
+    /// The dialog, over everything else in the window.
+    pub(super) fn dialog<'a>(&'a self, updater: &'a Updater) -> Option<Part<'a>> {
+        let dialog = self.dialog_box(updater)?;
         let dim = container(opaque(dialog))
             .style(theme::fill(Color::BLACK.scale_alpha(0.5)))
             .center(Fill);

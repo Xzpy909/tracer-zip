@@ -6,6 +6,8 @@ on:
   pull_request:
     paths:
       - packaging/**
+      - menu/**
+      - src/command.rs
       - .github/workflows/package.yml
       - Cargo.toml
       - Cargo.lock
@@ -31,11 +33,18 @@ jobs:
             target
           key: package-${{ hashFiles('Cargo.lock') }}
       - run: rustup update stable && rustup default stable
-      - run: cargo build --release --locked
+      - run: cargo build --release --locked --workspace
+      - run: cargo build --release --locked -p tracer-zip-menu --example show
       - uses: actions/upload-artifact@v5
         with:
           name: program
-          path: target/release/tracer-zip.exe
+          path: |
+            target/release/tracer-zip.exe
+            target/release/tracer_zip_menu.dll
+      - uses: actions/upload-artifact@v5
+        with:
+          name: show
+          path: target/release/examples/show.exe
 
   installer:
     needs: program
@@ -54,7 +63,7 @@ jobs:
         with:
           name: program
           path: program
-      - run: packaging/build.sh program/tracer-zip.exe
+      - run: packaging/build.sh program/tracer-zip.exe program/tracer_zip_menu.dll
       - uses: actions/upload-artifact@v5
         with:
           name: installer
@@ -65,47 +74,33 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v5
         with:
           name: installer
+      - uses: actions/download-artifact@v5
+        with:
+          name: show
       - name: Install, update while it is open, and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $folder = "$env:LOCALAPPDATA\Programs\Tracer Zip"
-          $exe = "$folder\tracer-zip.exe"
-          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Tracer Zip.lnk"
-          $setup = (Get-Item tracer-zip-*-setup.exe).FullName
-          function Check($what, $isTrue) { if ($isTrue) { "ok: $what" } else { throw "Wrong: $what" } }
-          function Run($path, $arguments) {
-            $p = Start-Process $path -ArgumentList $arguments -PassThru
-            $null = $p.Handle
-            if (-not $p.WaitForExit(60000)) { throw "$path does not end" }
-            $p.ExitCode
-          }
-
-          Check "it installs" ((Run $setup "/S") -eq 0)
-          Check "the program is there" (Test-Path $exe)
-          Check "the shortcut is there" (Test-Path $menu)
-          $old = Start-Process $exe -PassThru
-          Start-Sleep 5
-          Remove-Item $menu
-
-          Check "it updates" ((Run $setup "/S /RELAUNCH") -eq 0)
-          Start-Sleep 5
-          $old.Refresh()
-          Check "the old one still runs" (-not $old.HasExited)
-          Check "it has another name now" (Test-Path "$folder\replaced-*.exe")
-          Check "the new one was started" (@(Get-Process tracer-zip).Count -eq 2)
-          Check "the shortcut stays deleted" (-not (Test-Path $menu))
-
-          Get-Process tracer-zip | Stop-Process
-          Start-Sleep 2
-          # The uninstaller goes on as a copy of itself.
-          $null = Run "$folder\uninstall.exe" "/S"
-          for ($i = 0; $i -lt 20 -and (Test-Path $folder); $i++) { Start-Sleep 1 }
-          Check "nothing is left" (-not (Test-Path $folder))
-          Check "not in the list of apps either" (-not (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Tracer Zip"))
+          $try = "C:\try"
+          $null = mkdir $try
+          Copy-Item tracer-zip-*-setup.exe, show.exe, packaging\windows\try.ps1 $try
+          # A user without the rights of an administrator, like the Explorer of most people
+          $password = ConvertTo-SecureString "Tz1!$([guid]::NewGuid())" -AsPlainText -Force
+          $null = New-LocalUser calypso -Password $password
+          Add-LocalGroupMember Users calypso -ErrorAction Ignore
+          $null = icacls $try /grant "calypso:(OI)(CI)F"
+          $user = [pscredential]::new("calypso", $password)
+          $command = "/c pwsh -NoProfile -ExecutionPolicy Bypass -File $try\try.ps1 > $try\log.txt 2>&1"
+          $p = Start-Process cmd.exe $command -Credential $user -LoadUserProfile -WorkingDirectory $try -PassThru
+          $null = $p.Handle
+          $ended = $p.WaitForExit(240000)
+          Get-Content $try\log.txt
+          if (-not $ended) { throw "It does not end" }
+          exit $p.ExitCode
 
   release:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'

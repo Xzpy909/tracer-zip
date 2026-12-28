@@ -2,7 +2,7 @@
 
 use iced::border::Radius;
 use iced::font::{Family, Weight};
-use iced::widget::{button, checkbox, container, scrollable, svg, text_input};
+use iced::widget::{button, checkbox, container, progress_bar, scrollable, svg, text_input};
 use iced::{Border, Color, Element, Font, Theme, color};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -199,6 +199,14 @@ pub fn boxed(back: Color, edge: Color, radius: f32) -> impl Fn(&Theme) -> contai
 }
 
 /// It has no shadow, because iced draws it again and again when only a part of the window changes.
+pub fn progress(_: &Theme) -> progress_bar::Style {
+    progress_bar::Style {
+        background: color!(0x151517).into(),
+        bar: SILVER.into(),
+        border: iced::border::rounded(2),
+    }
+}
+
 pub fn dialog(_: &Theme) -> container::Style {
     container::Style {
         border: border(EDGE, 9),

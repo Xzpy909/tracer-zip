@@ -1,6 +1,7 @@
 //! Updates, from a small server on this computer.
 
 use crate::app::{self, Dialog};
+use crate::command::Command;
 use crate::program::{self, Program};
 use crate::tests::folder;
 use crate::tests_create::results;
@@ -233,7 +234,7 @@ fn offers_an_update_for_an_archive_that_is_too_new() {
     fs::write(&path, bytes).unwrap();
 
     let data = TempDir::new().unwrap();
-    let (mut program, task) = Program::new(Some(path), false);
+    let (mut program, task) = Program::new(Command::Browse(Some(path)));
     let source = release("99.0.0", SETUP);
     program.updater = Updater::with(Some(source), Kind::Manual, Some(data.path().to_owned()));
     let mut messages = results(task);

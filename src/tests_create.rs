@@ -2,6 +2,7 @@
 
 use crate::app::{self, App};
 use crate::archive::{Archive, Error, Password};
+use crate::command::Command;
 use crate::create::{Create, Message, Step, There};
 use crate::pack::{self, Answer, Control, Format, Order, Phase, Profile, Report};
 use crate::program::{self, Program};
@@ -54,7 +55,7 @@ fn report(create: &Create) -> &Report {
 }
 
 /// A folder with the folder `Moonforge`.
-fn folder() -> TempDir {
+pub fn folder() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     write_files(dir.path());
     dir
@@ -374,7 +375,7 @@ fn manager(program: &Program) -> &App {
 #[test]
 fn goes_from_the_file_manager_to_the_new_archive() {
     let dir = folder();
-    let (mut program, task) = Program::new(Some(dir.path().to_owned()), false);
+    let (mut program, task) = Program::new(Command::Browse(Some(dir.path().to_owned())));
     for message in results(task) {
         send_all(&mut program, message);
     }

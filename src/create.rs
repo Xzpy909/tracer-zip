@@ -2,8 +2,8 @@
 
 use crate::archive::{Password, Result};
 use crate::jobs::in_background;
+use crate::names::{name_for, short_list};
 use crate::pack::{self, Answer, Control, Format, Order, Phase, Profile, Report};
-use crate::rows::{is_archive_name, stem};
 use crate::{app, memory};
 use extract_tracer::Stop;
 use iced::keyboard::{self, Modifiers, key::Named};
@@ -148,6 +148,8 @@ pub struct Create {
     /// The number and size of the files, when they are known.
     pub measured: Option<(u64, u64)>,
     measuring: Stop,
+    /// Whether it starts without any questions, if nothing is in the way.
+    is_quick: bool,
     pub target: String,
     pub there: There,
     /// Tells the last check of the target from earlier ones.
@@ -168,26 +170,6 @@ pub struct Create {
     pub fields: [Id; 3],
 }
 
-/// A name for an archive with all of these.
-fn name_for(sources: &[PathBuf]) -> String {
-    let of = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned());
-    let name = match sources {
-        [one] => of(one).map(|name| {
-            if one.is_dir() {
-                name
-            } else if is_archive_name(one) {
-                stem(&name).to_owned()
-            } else {
-                Path::new(&name)
-                    .file_stem()
-                    .map_or(name.clone(), |s| s.to_string_lossy().into_owned())
-            }
-        }),
-        _ => sources.first().and_then(|p| of(p.parent()?)),
-    };
-    name.unwrap_or_else(|| "Archive".into())
-}
-
 impl Create {
     pub fn new(id: window::Id, sources: Vec<PathBuf>) -> (Self, Task<Message>) {
         let format = Format::Zip;
@@ -205,6 +187,7 @@ impl Create {
             id,
             measured: None,
             measuring: Stop::default(),
+            is_quick: false,
             target: target.to_string_lossy().into_owned(),
             there: There::Nothing,
             turn: 0,
@@ -235,14 +218,19 @@ impl Create {
         (create, Task::batch([measure, check]))
     }
 
+    /// Makes an archive with the usual options next to the files. It only asks if there is
+    /// something with its name.
+    pub fn quick(id: window::Id, sources: Vec<PathBuf>, format: Format) -> (Self, Task<Message>) {
+        let (mut create, measure) = Create::new(id, sources);
+        create.is_quick = true;
+        // This also looks at what is there.
+        let check = create.update(Message::Format(format));
+        (create, Task::batch([measure, check]))
+    }
+
     /// The names of what is added, as one short text.
     pub fn about(&self) -> String {
-        let first = self.sources.first().and_then(|p| p.file_name());
-        let first = first.unwrap_or_default().to_string_lossy();
-        match self.sources.len() {
-            0 | 1 => first.into_owned(),
-            n => format!("{first} and {} more", n - 1),
-        }
+        short_list(&self.sources)
     }
 
     pub fn archive_name(&self) -> String {
@@ -381,6 +369,12 @@ impl Create {
             Message::Checked(turn, there) => {
                 if turn == self.turn {
                     self.there = there;
+                    if std::mem::take(&mut self.is_quick) {
+                        if there == There::Nothing {
+                            return self.create();
+                        }
+                        return window::resize(self.id, ASKING);
+                    }
                 }
             }
             Message::Target(text) => {
@@ -569,9 +563,9 @@ impl Create {
 }
 
 /// The settings of the window.
-pub fn settings() -> window::Settings {
+pub fn settings(size: Size) -> window::Settings {
     window::Settings {
-        size: ASKING,
+        size,
         position: window::Position::Centered,
         resizable: false,
         ..crate::window_settings()

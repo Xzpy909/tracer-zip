@@ -24,9 +24,9 @@ openssl pkey -in tracer-zip-key.pem -pubout -outform DER | tail -c 32 | base64
 
 1. Change `version` in `Cargo.toml`, and write `docs/releases/VERSION.md`. Its lines that start with
    `- ` are what people see in the program.
-2. Push the tag `vVERSION`, such as `v0.1.0`. The workflow "Package" builds the installer, tries it on
+2. On GitHub, open Actions, Package, and run the workflow for `main`. It builds the installer, tries it on
    Windows, and makes a draft of the release.
-3. Publish the draft. All copies find the update within a day. Drafts and pre-releases are never offered.
+3. Publish the draft. This also makes the tag, such as `v0.1.0`. All copies find the update within a day. Drafts and pre-releases are never offered.
 
 ## Trying updates without a release
 

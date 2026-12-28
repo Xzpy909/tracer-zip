@@ -182,22 +182,59 @@ fn opens_a_single_file() {
     assert!(app.jobs.is_empty());
 }
 
+#[test]
+fn opens_an_archive_that_is_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = LISTED[2].1;
+    let parts: Vec<_> = (1..)
+        .map(|n| dir.path().join(format!("Whiplash.7z.{n:03}")))
+        .take(3)
+        .collect();
+    for (path, data) in parts.iter().zip(data.chunks(100)) {
+        fs::write(path, data).unwrap();
+    }
+    // All parts are picked, but it is only one archive.
+    let id = iced::window::Id::unique();
+    let (mut app, task) = App::small(id, Small::Extract(To::Folder), parts.clone());
+    settle(&mut app, task);
+    answer(&mut app, "anvil");
+    assert_eq!(app.jobs.len(), 1);
+    check_files(&dir.path().join("Whiplash"));
+
+    // Any part will do.
+    let app = start(&parts[1]);
+    assert_eq!(app.archive.as_ref().unwrap().packed, data.len() as u64);
+    fs::remove_file(&parts[2]).unwrap();
+    let error = Archive::open(&parts[0], None).unwrap_err();
+    assert_eq!(error.to_string(), "Whiplash.7z.003 is missing.");
+}
+
 /// What is left of an archive that was cut off can be used, but it never looks complete.
 #[test]
 fn says_that_the_end_is_missing() {
+    // Each file has two blocks here. Of the last one, only a part of the first is left.
     let (dir, path) = write(&[], "Calypso.tar");
     tar(&path, &FILES);
     let data = fs::read(&path).unwrap();
-    // Each file has two blocks here. Of the last one, only a part of the first is left.
     fs::write(&path, &data[..6 * 512 + 100]).unwrap();
+    use_the_rest(dir.path(), &path);
+
+    // Without the list at the end, and without a part of the last file.
+    let (dir, path) = write(&[], "Calypso.zip");
+    zip(&path, &FILES);
+    let data = fs::read(&path).unwrap();
+    let last = data.windows(4).rposition(|w| w == b"PK\x03\x04").unwrap();
+    fs::write(&path, &data[..last + 40]).unwrap();
+    use_the_rest(dir.path(), &path);
+}
+
+fn use_the_rest(dir: &Path, path: &Path) {
+    let path = path.to_owned();
     let mut app = start(&path);
     assert!(app.archive.as_ref().unwrap().cut.is_some());
     send(&mut app, Message::Extract);
     assert_eq!(app.jobs[0].outcome().0, "Damaged");
-    assert_eq!(
-        read(dir.path().join("Calypso/notes.txt")),
-        "a forge on the moon"
-    );
+    assert_eq!(read(dir.join("Calypso/notes.txt")), "a forge on the moon");
     send(&mut app, Message::Test);
     assert_eq!(app.jobs[1].outcome().0, "Damaged");
     // A single file that is there is fine.

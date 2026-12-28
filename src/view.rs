@@ -13,7 +13,7 @@ use crate::cut::cut;
 use crate::disk;
 use crate::format;
 use crate::jobs::{Job, Mood, Work};
-use crate::names::archive_ending;
+use crate::names::archive_format;
 use crate::repair::{self, Chance};
 use crate::rows::archive_icon;
 use crate::theme::{self, Icon, MONO, SANS, SANS_BOLD, icon};
@@ -133,7 +133,7 @@ impl App {
                 }
                 Place::Archive { path, inner, outer } => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    let format = archive_ending(&name).map_or("", |(_, format)| format);
+                    let format = archive_format(&name).unwrap_or("");
                     let icon = archive_icon(format);
                     let crumb = |i: usize, name: String| {
                         let inner = inner[..i].to_vec();

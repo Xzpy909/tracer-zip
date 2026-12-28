@@ -1636,6 +1636,8 @@ impl App {
         match result {
             Ok(archive) => {
                 left.pop();
+                // Someone may have picked all parts of an archive that is split.
+                left.retain(|p| !archive.volumes.contains(p));
                 ready.push(archive.clone());
                 if matches!(self.dialog, Some(Dialog::Password { .. })) {
                     self.dialog = None;

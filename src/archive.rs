@@ -3,6 +3,7 @@
 use crate::disk;
 use crate::paths::{Part, parts};
 use archive_tracer as common;
+use chrono::{DateTime, Local, TimeZone, Utc};
 use extract_tracer::{
     Details, Existing, ExtractHandler, ExtractOptions, Extractor, Item, Kind, Stop,
 };
@@ -115,6 +116,8 @@ impl From<common::Error> for Error {
             E::WrongPassword => Error::WrongPassword,
             E::WrongPasswordOrDamaged => Error::WrongPasswordOrDamaged { is_listed: false },
             E::Corrupt(_) | E::Checksum => Error::Damaged(e.to_string()),
+            // The archive may be fine, so this is not called damage.
+            E::MissingVolume(Some(name)) => Error::Other(format!("{name} is missing.")),
             e => Error::other(e),
         }
     }
@@ -139,8 +142,12 @@ pub enum Format {
     Tar,
     TarGz,
     TarXz,
+    TarBz2,
+    TarZst,
     Gzip,
     Xz,
+    Bzip2,
+    Zstd,
     Rar,
     /// One that archive-tracer has learned since this was written.
     Unknown,
@@ -155,6 +162,10 @@ impl Format {
             Format::Tar => "tar",
             Format::TarGz => "tar.gz",
             Format::TarXz => "tar.xz",
+            Format::TarBz2 => "tar.bz2",
+            Format::TarZst => "tar.zst",
+            Format::Bzip2 => "bzip2",
+            Format::Zstd => "zstd",
             Format::Gzip => "gzip",
             Format::Xz => "xz",
             Format::Rar => "RAR",
@@ -164,7 +175,10 @@ impl Format {
 
     /// Whether everything before a file has to be unpacked to get to it.
     pub fn is_solid(self) -> bool {
-        matches!(self, Format::SevenZ | Format::TarGz | Format::TarXz)
+        matches!(
+            self,
+            Format::SevenZ | Format::TarGz | Format::TarXz | Format::TarBz2 | Format::TarZst
+        )
     }
 
     /// Whether the archive says how large each file is in it.
@@ -183,6 +197,10 @@ impl From<common::Format> for Format {
             F::Tar => Format::Tar,
             F::TarGz => Format::TarGz,
             F::TarXz => Format::TarXz,
+            F::TarBz2 => Format::TarBz2,
+            F::TarZst => Format::TarZst,
+            F::Bzip2 => Format::Bzip2,
+            F::Zstd => Format::Zstd,
             F::SevenZ => Format::SevenZ,
             F::Rar => Format::Rar,
             _ => Format::Unknown,
@@ -240,6 +258,8 @@ pub struct Archive {
     pub has_password: bool,
     /// Why the files with a password cannot be read, if they cannot.
     refusal: Mutex<Option<Error>>,
+    /// The files of an archive that is split. Otherwise there is only one.
+    pub volumes: Vec<PathBuf>,
     /// Why the list of files is not complete, if it is not.
     pub cut: Option<Error>,
     pub has_recovery: bool,
@@ -310,6 +330,15 @@ impl Problem {
     }
 }
 
+/// ZIP archives often have the local time, and not the time zone. Most of them were made in the same
+/// one. A library gives such a time as if it was in UTC.
+fn from_local(time: SystemTime) -> SystemTime {
+    let time = DateTime::<Utc>::from(time);
+    let local = Local.from_local_datetime(&time.naive_utc());
+    // In spring, there is an hour that does not exist.
+    local.earliest().map_or(time.into(), Into::into)
+}
+
 impl Archive {
     /// Opens an archive to look at it. That can work without the password for its files, and then
     /// [`refusal`](Self::refusal) says so.
@@ -324,6 +353,7 @@ impl Archive {
         let has_password;
         let mut refusal = None;
         let mut cut = None;
+        let mut volumes = Vec::new();
         let (format, reader) = match taf {
             Ok(a) => {
                 has_password = a.is_encrypted();
@@ -337,6 +367,8 @@ impl Archive {
                 let mut options = common::OpenOptions::default().limits(limits);
                 options.password = password.map(|p| p.common.clone());
                 let mut a = common::Archive::open_with(path, options)?;
+                volumes = a.volumes().to_vec();
+                a.set_local_time(from_local)?;
                 // For tar archives, this is where they are read.
                 has_password = a.known_entries()?.iter().any(|e| e.encrypted);
                 cut = a.entries().err().map(Error::from);
@@ -360,9 +392,15 @@ impl Archive {
             format,
             files: 0,
             size: 0,
-            packed: stamp.len,
+            packed: if volumes.len() > 1 {
+                let sizes = volumes.iter().filter_map(|v| Stamp::of(v).ok());
+                sizes.map(Stamp::len).sum()
+            } else {
+                stamp.len
+            },
             has_password,
             refusal: Mutex::new(refusal),
+            volumes,
             cut,
             has_recovery: matches!(&reader, Reader::Taf(a) if a.has_recovery()),
             top: None,

@@ -127,7 +127,7 @@ dependencies = [
 [[package]]
 name = "archive-tracer"
 version = "0.3.0"
-source = "git+https://github.com/Xzpy909/archive-tracer#75c0c5bc44fe41be741d2dbcac4e319800b00bb6"
+source = "git+https://github.com/Xzpy909/archive-tracer#9c15ff8ccd1d01891c1697f7adbdfefeab976d37"
 dependencies = [
  "extract-tracer",
 ]

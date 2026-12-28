@@ -77,6 +77,7 @@ pub fn old_encodings(text: &str) -> Vec<Vec<u8>> {
         // No encoding of Windows has more than four bytes for one of these.
         let mut bytes = vec![0; wide.len() * 4];
         let mut is_lossy = 0;
+        #[allow(unsafe_code)]
         // SAFETY: both lengths are those of the buffers, and `is_lossy` outlives the call.
         let len = unsafe {
             WideCharToMultiByte(

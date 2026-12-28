@@ -38,6 +38,10 @@ pub fn in_background<T: Send + 'static, M: Send + 'static>(
 pub enum Work {
     Extract,
     Test,
+    /// Adds recovery data.
+    Protect,
+    /// Writes a repaired copy.
+    Repair,
     /// Unpacks a single file to open it.
     Open,
 }
@@ -80,6 +84,8 @@ impl Job {
         match self.work {
             Work::Extract => "Extracting",
             Work::Test => "Testing",
+            Work::Protect => "Adding recovery data",
+            Work::Repair => "Repairing",
             Work::Open => "Opening",
         }
     }
@@ -142,11 +148,19 @@ impl Job {
             State::Done(problems) if !problems.is_empty() => {
                 let text = match self.work {
                     Work::Test => "These are damaged or cannot be read. All others are fine.",
+                    Work::Protect => {
+                        "The archive is damaged already, so it did not get recovery data. It is as \
+                         it was before."
+                    }
+                    Work::Repair => {
+                        "There is too much damage for these, so they are still damaged in the \
+                         copy. All others are fine."
+                    }
                     _ => "These were left out. All others are there.",
                 };
                 let lines = problems.iter().map(|p| {
                     if p.path.is_empty() {
-                        format!("The rest of the archive: {}", p.what)
+                        p.what.clone()
                     } else {
                         format!("{}: {}", p.path, p.what)
                     }

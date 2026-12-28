@@ -120,6 +120,28 @@ impl App {
                     ],
                 )
             }
+            Dialog::Damaged(path) => {
+                let body = column![
+                    text("This archive is too damaged to open it.").size(13),
+                    space().height(8),
+                    text(
+                        "If it has recovery data, Tracer Zip can perhaps repair it. This writes a \
+                         new file next to it, and does not change the damaged one."
+                    )
+                    .size(13)
+                    .color(theme::MUTED),
+                    space().height(16),
+                ];
+                window(
+                    "Damaged",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    body,
+                    vec![
+                        word("Cancel", Some(Message::Cancel), theme::plain_button),
+                        word("Try to repair", Some(Message::Confirm), theme::main_button),
+                    ],
+                )
+            }
             Dialog::Notice {
                 title,
                 text: about,

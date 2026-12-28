@@ -16,11 +16,14 @@ mod memory;
 mod pack;
 mod paths;
 mod program;
+mod repair;
 mod rows;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_create;
+#[cfg(test)]
+mod tests_repair;
 mod theme;
 mod view;
 

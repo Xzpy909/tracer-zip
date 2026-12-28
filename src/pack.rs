@@ -694,7 +694,7 @@ pub fn pack(order: &Order, control: &Control) -> Result<Report> {
             live.test.clone()
         };
         let archive = Archive::open(&temp.path, order.password.as_ref())?;
-        let problems = archive.test(&control.stop, &progress)?;
+        let problems = archive.test(&control.stop, &progress, 0)?;
         control.check()?;
         if let Some(problem) = problems.first() {
             return Err(Error::Damaged(format!(

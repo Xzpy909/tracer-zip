@@ -106,7 +106,10 @@ jobs:
           "a forge on the moon" > "$files\notes.txt"
           function Menu($file, $entry) {
             $lines = .\show.exe $file $entry
-            if ($LASTEXITCODE) { throw "The menu does not work for $file" }
+            if ($LASTEXITCODE) {
+              reg query HKCU\Software\Classes /s /f "tracer-zip-menu.dll"
+              throw "The menu does not work for $file"
+            }
             $lines
           }
           $lines = Menu $files "Add to ZIP"

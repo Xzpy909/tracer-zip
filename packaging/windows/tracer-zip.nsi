@@ -147,7 +147,13 @@ Function OpenAgain
   ${EndIf}
 FunctionEnd
 
+Function un.onInit
+  SetRegView 64
+FunctionEnd
+
 Function .onInit
+  ; This installer is a 32-bit program. Without this, the 64-bit Explorer would not see the menu.
+  SetRegView 64
   ; An update does not bring back a shortcut that the user has deleted.
   ${If} ${Silent}
   ${AndIf} ${FileExists} "$INSTDIR\${EXE}"

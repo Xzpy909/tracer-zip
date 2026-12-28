@@ -1,6 +1,7 @@
 Tracer Zip
 Copyright 2026 xzpy
 https://github.com/Xzpy909/tracer-zip
+Licensed under either of the Apache License, Version 2.0, or the MIT license, at your option.
 
 The updater, the script that signs its releases and the installer for Windows are modelled on
 those of Membrane, and parts of them are taken from it.
@@ -18,5 +19,5 @@ The name in the logo is drawn with the letters of Funnel Display.
 Copyright 2025 The Funnel Project Authors, under the SIL Open Font License 1.1
 https://github.com/Dicotype/Funnel
 
-The installer puts Licenses.txt next to the program. It has the full texts of the licenses above that
-belong to parts of the program, and those of all libraries that Tracer Zip is made with.
+The installer puts Licenses.txt next to the program. It has the full texts of the licenses of
+Tracer Zip, of Membrane, of the two fonts, and of the libraries of others that Tracer Zip is made with.

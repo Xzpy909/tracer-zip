@@ -87,7 +87,11 @@ Low memory use is a goal from the start, and it will be measured for each releas
 - Folders and archives with very many files only draw the rows that are visible.
 - The strongest compression profiles need more memory. The program will show how much before it starts.
 
-## Credit
+## License
 
-[NOTICE](NOTICE) says whom to give credit if you pass on Tracer Zip, and which work of others is in it.
-The installer adds it as `Notice.txt`.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.
+
+If you pass on Tracer Zip, please give credit: keep the copyright line and the text of the license that
+you chose. With the Apache License, [NOTICE](NOTICE) belongs to it too. It also says which work of others
+is in Tracer Zip. The installer adds it as `Notice.txt`, and all licenses as `Licenses.txt`.

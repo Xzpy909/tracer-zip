@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 description = "The menu of Tracer Zip in the Windows Explorer"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/Xzpy909/tracer-zip"
 publish = false
 

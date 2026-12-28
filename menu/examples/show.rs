@@ -7,16 +7,17 @@
 fn main() -> windows::core::Result<()> {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        IDataObject,
     };
     use windows::Win32::UI::Shell::{
-        BHID_SFUIObject, CMF_NORMAL, CMINVOKECOMMANDINFO, IContextMenu, IShellItem,
-        SHCreateItemFromParsingName,
+        BHID_DataObject, BHID_SFUIObject, CMF_NORMAL, CMINVOKECOMMANDINFO, IContextMenu,
+        IShellExtInit, IShellItem, SHCreateItemFromParsingName,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreatePopupMenu, GetMenuItemCount, GetMenuItemID, GetMenuStringW, GetSubMenu, HMENU,
         MF_BYPOSITION, SW_SHOWNORMAL,
     };
-    use windows::core::{GUID, HSTRING, PCSTR, Result};
+    use windows::core::{GUID, HSTRING, Interface, PCSTR};
 
     /// Everything in a menu, with the numbers for choosing it.
     fn list(menu: HMENU, depth: usize, found: &mut Vec<(usize, String, u32)>) {
@@ -55,11 +56,14 @@ fn main() -> windows::core::Result<()> {
                 println!("{text}");
             }
             let id = GUID::from_u128(0x6b1f0c52_8e0d_4c7e_9a35_d2f47c10b8e4);
-            let own: Result<IContextMenu> = CoCreateInstance(&id, None, CLSCTX_INPROC_SERVER);
-            println!(
-                "Tracer Zip is not in the menu. Loading it: {:?}",
-                own.map(|_| "works")
-            );
+            println!("Tracer Zip is not in the menu. Without the Explorer:");
+            let own: IShellExtInit = CoCreateInstance(&id, None, CLSCTX_INPROC_SERVER)?;
+            let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+            println!("Initialize: {:?}", own.Initialize(None, &data, None));
+            let menu = CreatePopupMenu()?;
+            let own: IContextMenu = own.cast()?;
+            let added = own.QueryContextMenu(menu, 0, 1, 0x7fff, CMF_NORMAL);
+            println!("QueryContextMenu: {added:?}");
             std::process::exit(1);
         };
         let own: Vec<_> = found[start + 1..].iter().take_while(|e| e.0 > 0).collect();

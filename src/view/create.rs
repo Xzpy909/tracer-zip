@@ -161,6 +161,14 @@ impl Create {
 
         let limit = pack::limit(self.free);
         let (packs, unpacks) = pack::memory(self.format, self.profile, self.has_password(), limit);
+        // Recovery data is made for up to 1 GiB of the archive at once. How large that gets is not
+        // known yet, but it is not more than the files.
+        let packs = match self.measured {
+            Some((_, size)) if is_taf && self.is_protected => {
+                packs.max((size / 2 * 3).min(3 << 29))
+            }
+            _ => packs,
+        };
         let memory = row![
             text(format!(
                 "{} to compress, {} to extract",

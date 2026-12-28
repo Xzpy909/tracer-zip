@@ -4,6 +4,8 @@ use crate::app::{App, Dialog, Message, Place};
 use crate::archive::{Archive, Error};
 use crate::jobs::State;
 use crate::paths::Key;
+use crate::update::Kind;
+use crate::updater::Updater;
 use archive_tracer::{FileOptions, ZipWriter};
 use extract_tracer::Existing;
 use iced::futures::{StreamExt, executor::block_on};
@@ -127,7 +129,7 @@ pub fn read(path: PathBuf) -> String {
 }
 
 /// A folder with `Moonforge.zip`, `Moonforge.taf` and `Moonforge.tar`.
-fn folder() -> TempDir {
+pub fn folder() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     zip(&dir.path().join("Moonforge.zip"), &FILES);
     taf(&dir.path().join("Moonforge.taf"), None);
@@ -392,13 +394,14 @@ fn draws_all_that_can_be_seen() {
     }
     let mut app = start(dir.path());
     assert_eq!(names(&app).len(), 5003);
+    let updater = Updater::with(None, Kind::Manual, None);
     // Only a few of them are drawn, but all of them have their space.
-    let mut ui = iced_test::simulator(app.view());
+    let mut ui = iced_test::simulator(app.view(&updater));
     assert!(ui.find("Add to archive").is_ok());
     assert!(ui.find("5003 items").is_ok());
     drop(ui);
     enter(&mut app, "Moonforge.zip");
-    let mut ui = iced_test::simulator(app.view());
+    let mut ui = iced_test::simulator(app.view(&updater));
     assert!(ui.find("Extract all").is_ok());
     assert!(ui.find("ZIP, 4 files, read-only").is_ok());
 }

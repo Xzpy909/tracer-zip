@@ -88,6 +88,18 @@ fn number<'a>(text: &mut &'a str) -> &'a str {
     digits.trim_start_matches('0')
 }
 
+/// A day such as "3 December", or "today".
+pub fn day(day: chrono::NaiveDate) -> String {
+    let today = chrono::Local::now().date_naive();
+    if day == today {
+        "today".into()
+    } else if today.pred_opt() == Some(day) {
+        "yesterday".into()
+    } else {
+        day.format("%-d %B %Y").to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

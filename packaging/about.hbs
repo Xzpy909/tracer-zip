@@ -1,0 +1,8 @@
+Tracer Zip is made with the libraries below. Each licence is followed by its text.
+{{#each licenses}}
+
+---- {{{name}}} ({{id}}) ----
+Used by: {{#each used_by}}{{crate.name}} {{crate.version}}{{#unless @last}}, {{/unless}}{{/each}}
+
+{{{text}}}
+{{/each}}

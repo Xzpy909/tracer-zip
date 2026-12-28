@@ -7,6 +7,7 @@ use crate::paths::{Key, Part, parts};
 use crate::repair::{self, Chance, Repaired, Tested};
 use crate::rows::{self, Column, Row, compare_rows, is_archive_name, stem};
 use crate::theme::Icon;
+use crate::updater;
 use extract_tracer::{Existing, Stop};
 use iced::keyboard::{self, Modifiers, key::Named};
 use iced::widget::operation;
@@ -136,6 +137,12 @@ pub enum Dialog {
     /// So many files are where new ones should go.
     Existing(u64),
     Delete(Vec<Key>),
+    /// Only a newer version of the program can open the archive with this name.
+    TooNew(String),
+    /// What is in the new version, or in this one after an update.
+    News,
+    /// This version, and how it looks for updates.
+    About,
     /// This archive is too damaged to open it, but perhaps it can be repaired.
     Damaged(PathBuf),
     Notice {
@@ -242,6 +249,8 @@ pub enum Message {
     Unpacked(u64, Place, Result<PathBuf>),
     StopJob(u64),
     ShowJob(u64),
+    /// The program does this, because updates are not only for one window.
+    Update(updater::Message),
 }
 
 pub struct App {
@@ -532,7 +541,7 @@ impl App {
                 self.list_height = Some(viewport.bounds().height);
             }
 
-            Message::Add => {}
+            Message::Add | Message::Update(_) => {}
             Message::Extract => return self.extract(),
             Message::Test => return self.test(),
             Message::Protect => return self.protect(),
@@ -988,6 +997,12 @@ impl App {
                     });
                 }
                 operation::focus(SECRET)
+            }
+            Error::TooNew => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                self.goal = None;
+                self.dialog = Some(Dialog::TooNew(name.to_string_lossy().into_owned()));
+                Task::none()
             }
             Error::Damaged(_) | Error::NotAnArchive if is_taf_name(&path) => {
                 self.goal = None;
@@ -1611,12 +1626,12 @@ impl App {
                 let path = path.clone();
                 self.repair(path)
             }
-            Some(Dialog::Notice { .. }) => {
+            Some(Dialog::Notice { .. } | Dialog::About) => {
                 self.dialog = None;
                 Task::none()
             }
-            // This has no answer that is right for everyone.
-            Some(Dialog::Existing(_)) | None => Task::none(),
+            // These have no answer that is right for everyone.
+            Some(Dialog::Existing(_) | Dialog::TooNew(_) | Dialog::News) | None => Task::none(),
         }
     }
 

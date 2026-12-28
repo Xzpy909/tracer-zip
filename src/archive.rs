@@ -31,6 +31,8 @@ pub enum Error {
     Locked,
     /// The archive is damaged. The text says how.
     Damaged(String),
+    /// Only a newer version of Tracer Zip can open the archive.
+    TooNew,
     Other(String),
 }
 
@@ -47,6 +49,7 @@ impl fmt::Display for Error {
             Error::PasswordNeeded => "This archive has a password.",
             Error::WrongPassword => "This is not the password of the archive.",
             Error::Locked => "It has a password. For now, that only works with TAF archives.",
+            Error::TooNew => "It was made with a newer version of Tracer Zip.",
             Error::Damaged(what) | Error::Other(what) => what,
         })
     }
@@ -60,6 +63,7 @@ impl From<taf_tracer::Error> for Error {
             E::PasswordNeeded => Error::PasswordNeeded,
             E::WrongPassword => Error::WrongPassword,
             E::Corrupt(_) | E::Checksum => Error::Damaged(e.to_string()),
+            e if e.is_too_new() => Error::TooNew,
             e => Error::other(e),
         }
     }

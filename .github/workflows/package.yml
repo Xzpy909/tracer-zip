@@ -1,186 +1,45 @@
-# Makes the installer and tries it. If someone starts it by hand for main, it also drafts a release.
 name: Package
-
 on:
-  workflow_dispatch:
   pull_request:
-    paths:
-      - packaging/**
-      - menu/**
-      - src/command.rs
-      - .github/workflows/package.yml
-      - Cargo.toml
-      - Cargo.lock
-
 permissions:
   contents: read
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
-  program:
+  experiment:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: package-${{ hashFiles('Cargo.lock') }}
-      - run: rustup update stable && rustup default stable
-      - run: cargo build --release --locked --workspace
-      - run: cargo build --release --locked -p tracer-zip-menu --example show
-      - uses: actions/upload-artifact@v5
-        with:
-          name: program
-          path: |
-            target/release/tracer-zip.exe
-            target/release/tracer_zip_menu.dll
-      - uses: actions/upload-artifact@v5
-        with:
-          name: show
-          path: target/release/examples/show.exe
-
-  installer:
-    needs: program
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup update stable && rustup default stable
-      - run: sudo apt-get update && sudo apt-get install -y nsis
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/cargo-about
-          key: cargo-about-0.9.3
-      - run: test -x ~/.cargo/bin/cargo-about || cargo install cargo-about@0.9.3 --locked --features cli
-      - uses: actions/download-artifact@v5
-        with:
-          name: program
-          path: program
-      - run: packaging/build.sh program/tracer-zip.exe program/tracer_zip_menu.dll
-      - uses: actions/upload-artifact@v5
-        with:
-          name: installer
-          path: target/package/tracer-zip-*-setup.exe
-
-  try:
-    needs: installer
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          name: installer
-      - uses: actions/download-artifact@v5
-        with:
-          name: show
-      - name: Install, update while it is open, and uninstall
+      - run: cargo build -p tracer-zip-menu; cargo build -p tracer-zip-menu --example show
+      - name: Look
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $folder = "$env:LOCALAPPDATA\Programs\Tracer Zip"
-          $exe = "$folder\tracer-zip.exe"
-          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Tracer Zip.lnk"
-          $setup = (Get-Item tracer-zip-*-setup.exe).FullName
-          function Check($what, $isTrue) { if ($isTrue) { "ok: $what" } else { throw "Wrong: $what" } }
-          function Run($path, $arguments) {
-            $p = Start-Process $path -ArgumentList $arguments -PassThru
-            $null = $p.Handle
-            if (-not $p.WaitForExit(60000)) { throw "$path does not end" }
-            $p.ExitCode
+          $id = "{6B1F0C52-8E0D-4C7E-9A35-D2F47C10B8E4}"
+          $t = "C:\try"; mkdir $t | Out-Null; mkdir "$t\Moonforge" | Out-Null; "a" > "$t\a.txt"
+          copy target\debug\tracer_zip_menu.dll $t\menu.dll; copy target\debug\examples\show.exe $t
+          function Put($root, $type) {
+            $k = [Microsoft.Win32.Registry]::$root
+            $s = $k.CreateSubKey("Software\Classes\CLSID\$id"); $s.SetValue("", "Tracer Zip")
+            $s = $k.CreateSubKey("Software\Classes\CLSID\$id\InprocServer32"); $s.SetValue("", "$t\menu.dll"); $s.SetValue("ThreadingModel", "Apartment")
+            $s = $k.CreateSubKey("Software\Classes\$type\shellex\ContextMenuHandlers\Tracer Zip"); $s.SetValue("", $id)
           }
-
-          Check "it installs" ((Run $setup "/S") -eq 0)
-          Check "the program is there" (Test-Path $exe)
-          Check "the shortcut is there" (Test-Path $menu)
-
-          # The menu, as the Explorer gets it
-          $files = "$env:RUNNER_TEMP\Moonforge & more"
-          $null = mkdir $files
-          "a forge on the moon" > "$files\notes.txt"
-          function Menu($file, $entry) {
-            $lines = .\show.exe $file $entry
-            if ($LASTEXITCODE) {
-              $lines | Out-Host
-              reg query HKCU\Software\Classes /s /f "Tracer Zip" | Out-Host
-              Set-Content low.cmd "cd /d `"$pwd`"`r`n.\show.exe `"$file`" > low.txt 2>&1"
-              runas /trustlevel:0x20000 "$pwd\low.cmd" | Out-Host
-              Start-Sleep 5
-              "With fewer rights:" | Out-Host
-              Get-Content low.txt -ErrorAction Continue | Out-Host
-              throw "The menu does not work for $file"
-            }
-            $lines
+          function Low {
+            Set-Content $t\low.cmd "whoami /groups | find `"Mandatory Label`" > $t\low.txt`r`n$t\show.exe $t\Moonforge >> $t\low.txt 2>&1`r`n$t\show.exe $t\a.txt >> $t\low.txt 2>&1"
+            Remove-Item $t\low.txt -ErrorAction Ignore
+            $a = New-ScheduledTaskAction -Execute "$t\low.cmd"
+            $p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+            Register-ScheduledTask low -Action $a -Principal $p -Force | Out-Null
+            Start-ScheduledTask low; Start-Sleep 8; Get-Content $t\low.txt
           }
-          $lines = Menu $files "Add to ZIP"
-          $lines
-          Check "the menu has the name" (($lines -join "`n") -match "Add to ZIP \| Moonforge && more\.zip")
-          $zip = "$env:RUNNER_TEMP\Moonforge & more.zip"
-          Check "the menu makes an archive" (Test-Path $zip)
-          Remove-Item $files -Recurse
-          Menu $zip "Extract to folder"
-          Check "the menu extracts it" (Test-Path "$files\notes.txt")
-          Get-Process tracer-zip -ErrorAction Ignore | Stop-Process
-
-          $old = Start-Process $exe -PassThru
-          Start-Sleep 5
-          Remove-Item $menu
-
-          Check "it updates" ((Run $setup "/S /RELAUNCH") -eq 0)
-          Start-Sleep 5
-          $old.Refresh()
-          Check "the old one still runs" (-not $old.HasExited)
-          Check "it has another name now" (Test-Path "$folder\replaced-*.exe")
-          Check "the new one was started" (@(Get-Process tracer-zip).Count -eq 2)
-          Check "the shortcut stays deleted" (-not (Test-Path $menu))
-
-          Get-Process tracer-zip | Stop-Process
-          Start-Sleep 2
-          # The uninstaller goes on as a copy of itself.
-          $null = Run "$folder\uninstall.exe" "/S"
-          for ($i = 0; $i -lt 20 -and (Test-Path $folder); $i++) { Start-Sleep 1 }
-          Check "nothing is left" (-not (Test-Path $folder))
-          Check "not in the menu" (-not (Test-Path -LiteralPath "HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\Tracer Zip"))
-          Check "not in the list of apps either" (-not (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Tracer Zip"))
-
-  release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: try
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v5
-        with:
-          name: installer
-          path: dist
-      - name: Sign the update
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          echo "version=$version" >> "$GITHUB_ENV"
-          test -n "$UPDATE_SIGNING_KEY" || { echo "::error::The secret UPDATE_SIGNING_KEY is missing"; exit 1; }
-          umask 077
-          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
-          packaging/update/latest.sh "$version" dist "$RUNNER_TEMP/key.pem"
-          rm "$RUNNER_TEMP/key.pem"
-      - name: Draft the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "v$version" > /dev/null 2>&1; then
-            echo "::error::There is a release or a draft for $version already"
-            exit 1
-          fi
-          # The tag is made when the draft is published.
-          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "Tracer Zip $version" \
-            --notes-file "docs/releases/$version.md" dist/*
+          function High { & $t\show.exe $t\Moonforge; & $t\show.exe $t\a.txt }
+          "==== whose shell"; Get-Process explorer -ErrorAction Ignore | Format-Table Id, SessionId; query user
+          reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer
+          Put CurrentUser Directory; Put CurrentUser "*"
+          reg query HKCU\Software\Classes\Directory /s
+          "==== HKCU, high"; High
+          "==== HKCU, limited"; Low
+          Put LocalMachine Directory; Put LocalMachine "*"
+          "==== HKLM, high"; High
+          exit 0

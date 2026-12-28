@@ -31,6 +31,11 @@ Rust 1.92.
   stopped.
 - Take files that you drag into the window.
  
+## In the menu of the Explorer
+ 
+The installer for Windows adds "Tracer Zip" to the menu that opens with a right click on files, folders
+and archives. In Windows 11, it is under "Show more options". `menu/` has the small library that does this.
+ 
 ## Updates
  
 Once a day, Tracer Zip asks GitHub whether there is a newer version. It downloads the update, checks its

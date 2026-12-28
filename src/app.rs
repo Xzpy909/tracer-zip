@@ -1,9 +1,10 @@
 //! What the window knows, and what happens when someone does something.
 
-use crate::archive::{Archive, Error, Password, Problem, Progress, Result, Stamp};
+use crate::archive::{Archive, Error, Format, Password, Problem, Progress, Result, Stamp};
 use crate::disk::{self, Drive};
 use crate::jobs::{Job, State, Work, in_background};
 use crate::paths::{Key, Part, parts};
+use crate::repair::{self, Chance, Repaired, Tested};
 use crate::rows::{self, Column, Row, compare_rows, is_archive_name, stem};
 use crate::theme::Icon;
 use crate::updater;
@@ -142,11 +143,34 @@ pub enum Dialog {
     News,
     /// This version, and how it looks for updates.
     About,
+    /// This archive is too damaged to open it, but perhaps it can be repaired.
+    Damaged(PathBuf),
     Notice {
         title: String,
         text: String,
         lines: Vec<String>,
     },
+}
+
+/// What is known about an archive that is damaged.
+pub struct Damage {
+    /// The damaged files. There are none if it is only the data around them.
+    pub paths: Vec<String>,
+    pub chance: Chance,
+    pub repaired: Option<Repaired>,
+}
+
+impl Damage {
+    fn of(problems: &[Problem], chance: Chance) -> Option<Self> {
+        let damaged = problems.iter().filter(|p| p.is_damage);
+        let is_damaged = damaged.clone().next().is_some();
+        let paths = damaged.map(|p| &p.path).filter(|p| !p.is_empty());
+        is_damaged.then(|| Damage {
+            paths: paths.cloned().collect(),
+            chance,
+            repaired: None,
+        })
+    }
 }
 
 /// What was read to show a place.
@@ -199,6 +223,10 @@ pub enum Message {
     Add,
     Extract,
     Test,
+    /// Adds recovery data to the archive that is shown.
+    Protect,
+    /// Writes a repaired copy of this archive.
+    Repair(PathBuf),
     Target(String),
     Browse,
     Browsed(Option<PathBuf>),
@@ -216,6 +244,8 @@ pub enum Message {
     Launched(Result<()>),
     // Tasks
     Worked(u64, Result<Vec<Problem>>),
+    Tested(u64, Result<Tested>),
+    Repaired(u64, Result<Repaired>),
     Unpacked(u64, Place, Result<PathBuf>),
     StopJob(u64),
     ShowJob(u64),
@@ -233,8 +263,8 @@ pub struct App {
     /// The last archives, the newest one last.
     kept: Vec<Arc<Archive>>,
     passwords: HashMap<PathBuf, Password>,
-    /// What a test found to be damaged.
-    damage: HashMap<(PathBuf, Stamp), Vec<String>>,
+    /// The archives that were found to be damaged.
+    damage: HashMap<(PathBuf, Stamp), Damage>,
 
     pub rows: Vec<Row>,
     /// The numbers of the rows that are shown, in their order.
@@ -514,6 +544,8 @@ impl App {
             Message::Add | Message::Update(_) => {}
             Message::Extract => return self.extract(),
             Message::Test => return self.test(),
+            Message::Protect => return self.protect(),
+            Message::Repair(path) => return self.repair(path),
             Message::Target(text) => self.own_target = Some(text),
             Message::Browse => {
                 let start = self.place.folder().to_owned();
@@ -610,6 +642,8 @@ impl App {
             }
 
             Message::Worked(id, result) => return self.worked(id, result),
+            Message::Tested(id, result) => return self.tested(id, result),
+            Message::Repaired(id, result) => return self.repaired(id, result),
             Message::Unpacked(id, outer, result) => return self.unpacked(id, outer, result),
             Message::StopJob(id) => {
                 if let Some(at) = self.jobs.iter().position(|j| j.id == id) {
@@ -970,6 +1004,11 @@ impl App {
                 self.dialog = Some(Dialog::TooNew(name.to_string_lossy().into_owned()));
                 Task::none()
             }
+            Error::Damaged(_) | Error::NotAnArchive if is_taf_name(&path) => {
+                self.goal = None;
+                self.dialog = Some(Dialog::Damaged(path));
+                Task::none()
+            }
             e => {
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 self.give_up(&name.to_string_lossy(), &e);
@@ -1107,9 +1146,10 @@ impl App {
         let (Some(archive), Place::Archive { inner, .. }) = (&self.archive, &self.place) else {
             return;
         };
-        let Some(paths) = self.damage.get(&(archive.path.clone(), archive.stamp)) else {
+        let Some(damage) = self.damage.get(&(archive.path.clone(), archive.stamp)) else {
             return;
         };
+        let paths = &damage.paths;
         let here = Part::new(inner.clone(), None);
         for path in paths {
             if let Some(path) = here.inside(path) {
@@ -1129,6 +1169,23 @@ impl App {
             }
             start += size;
         });
+    }
+
+    /// What is wrong with the archive that is shown.
+    pub fn damage(&self) -> Option<&Damage> {
+        let archive = self.archive.as_ref()?;
+        self.damage.get(&(archive.path.clone(), archive.stamp))
+    }
+
+    /// Whether something is done with the archive that is shown right now.
+    pub fn is_doing(&self, work: Work) -> bool {
+        let archive = self.archive.as_ref();
+        archive.is_some_and(|a| self.is_doing_with(work, &a.path))
+    }
+
+    fn is_doing_with(&self, work: Work, path: &Path) -> bool {
+        let mut jobs = self.jobs.iter().filter(|j| j.is_running());
+        jobs.any(|j| j.work == work && j.archive == path)
     }
 
     // What the buttons do
@@ -1165,6 +1222,27 @@ impl App {
 
     pub fn can_delete(&self) -> bool {
         !self.place.is_archive() && !self.picked.is_empty()
+    }
+
+    /// Whether the archive that is shown could have recovery data, but has none.
+    pub fn can_protect(&self) -> bool {
+        // An archive in another one is only here for a while.
+        let is_on_disk = matches!(self.place, Place::Archive { outer: None, .. });
+        let is_without = |a: &Arc<Archive>| a.format == Format::Taf && !a.has_recovery;
+        is_on_disk
+            && self.archive.as_ref().is_some_and(is_without)
+            && self.damage().is_none()
+            && !self.is_doing(Work::Protect)
+    }
+
+    /// Whether a repaired copy can be made of the archive that is shown, and is of use.
+    pub fn can_repair(&self) -> bool {
+        let is_on_disk = matches!(self.place, Place::Archive { outer: None, .. });
+        let is_of_use = |d: &Damage| {
+            matches!(d.chance, Chance::Some | Chance::All)
+                && d.repaired.as_ref().is_none_or(|r| !r.copy.exists())
+        };
+        is_on_disk && self.damage().is_some_and(is_of_use) && !self.is_doing(Work::Repair)
     }
 
     /// Where files are extracted to.
@@ -1302,12 +1380,16 @@ impl App {
         let tasks: Vec<_> = ready
             .iter()
             .map(|archive| {
-                let (id, stop, progress) = self.add_job(work, archive, None);
+                let (id, stop, progress) = self.add_job(work, &archive.path, None);
+                if work == Work::Test {
+                    let archive = archive.clone();
+                    return in_background(
+                        move || repair::test(&archive, &stop, &progress),
+                        move |r| Message::Tested(id, r),
+                    );
+                }
                 let (archive, to, part) = extraction(archive, part.as_ref(), &target, is_many);
-                let run = move || match work {
-                    Work::Test => archive.test(&stop, &progress),
-                    _ => archive.extract(&to, &part, existing, &stop, &progress),
-                };
+                let run = move || archive.extract(&to, &part, existing, &stop, &progress);
                 in_background(run, move |r| Message::Worked(id, r))
             })
             .collect();
@@ -1317,7 +1399,7 @@ impl App {
     fn add_job(
         &mut self,
         work: Work,
-        archive: &Archive,
+        archive: &Path,
         name: Option<String>,
     ) -> (u64, Stop, Arc<Progress>) {
         self.next_job += 1;
@@ -1326,10 +1408,10 @@ impl App {
             id: self.next_job,
             work,
             name: name.unwrap_or_else(|| {
-                let name = archive.path.file_name().unwrap_or_default();
+                let name = archive.file_name().unwrap_or_default();
                 name.to_string_lossy().into_owned()
             }),
-            archive: archive.path.clone(),
+            archive: archive.to_owned(),
             stop: stop.clone(),
             progress: progress.clone(),
             started: Instant::now(),
@@ -1338,7 +1420,13 @@ impl App {
         (self.next_job, stop, progress)
     }
 
-    fn worked(&mut self, id: u64, result: Result<Vec<Problem>>) -> Task<Message> {
+    /// Whether nothing is in the way of showing the current place again.
+    fn is_idle(&self) -> bool {
+        self.dialog.is_none() && self.renaming.is_none() && self.closing.is_none()
+    }
+
+    /// Notes how a task ended.
+    fn finish(&mut self, id: u64, result: Result<Vec<Problem>>) -> Task<Message> {
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
             return Task::none();
         };
@@ -1347,22 +1435,110 @@ impl App {
             Ok(problems) => State::Done(problems),
             Err(e) => State::Failed(e),
         };
-        let mut task = self.close_if_ready();
+        self.close_if_ready()
+    }
+
+    fn worked(&mut self, id: u64, result: Result<Vec<Problem>>) -> Task<Message> {
+        let task = self.finish(id, result);
         let job = self.jobs.iter().find(|j| j.id == id);
-        if let Some(job) = job
-            && job.work == Work::Test
-            && let State::Done(problems) = &job.state
-        {
-            let damaged = problems.iter().filter(|p| p.is_damage);
-            let paths = damaged.map(|p| p.path.clone()).collect();
-            if let Ok(stamp) = Stamp::of(&job.archive) {
-                self.damage.insert((job.archive.clone(), stamp), paths);
-            }
-            self.mark_damage();
-        } else if self.dialog.is_none() && self.renaming.is_none() && self.closing.is_none() {
+        if job.is_some_and(|j| j.work == Work::Protect) {
+            self.learn_damage(id, Chance::Missing);
+        }
+        if self.is_idle() {
+            return Task::batch([task, self.refresh()]);
+        }
+        task
+    }
+
+    fn tested(&mut self, id: u64, result: Result<Tested>) -> Task<Message> {
+        let (result, chance) = match result {
+            Ok(tested) => (Ok(tested.problems), tested.chance),
+            Err(e) => (Err(e), Chance::Missing),
+        };
+        let mut task = self.finish(id, result);
+        self.learn_damage(id, chance);
+        if self.is_idle() {
             task = Task::batch([task, self.refresh()]);
         }
         task
+    }
+
+    /// Remembers what a task found to be damaged, or that nothing is.
+    fn learn_damage(&mut self, id: u64, chance: Chance) {
+        let Some(job) = self.jobs.iter().find(|j| j.id == id) else {
+            return;
+        };
+        let (State::Done(problems), Ok(stamp)) = (&job.state, Stamp::of(&job.archive)) else {
+            return;
+        };
+        let key = (job.archive.clone(), stamp);
+        let repaired = self.damage.remove(&key).and_then(|d| d.repaired);
+        if let Some(damage) = Damage::of(problems, chance) {
+            self.damage.insert(key, Damage { repaired, ..damage });
+        }
+        self.mark_damage();
+    }
+
+    fn protect(&mut self) -> Task<Message> {
+        let Some(archive) = self.archive.clone().filter(|_| self.can_protect()) else {
+            return Task::none();
+        };
+        let (id, stop, progress) = self.add_job(Work::Protect, &archive.path, None);
+        in_background(
+            move || repair::protect(&archive, &stop, &progress),
+            move |r| Message::Worked(id, r),
+        )
+    }
+
+    fn repair(&mut self, path: PathBuf) -> Task<Message> {
+        self.dialog = None;
+        if self.is_doing_with(Work::Repair, &path) {
+            return Task::none();
+        }
+        let password = self.passwords.get(&path).cloned();
+        let (id, stop, progress) = self.add_job(Work::Repair, &path, None);
+        in_background(
+            move || repair::repair(&path, password.as_ref(), &stop, &progress),
+            move |r| Message::Repaired(id, r),
+        )
+    }
+
+    fn repaired(&mut self, id: u64, result: Result<Repaired>) -> Task<Message> {
+        let (result, repaired) = match result {
+            Ok(repaired) => (Ok(repaired.problems.clone()), Some(repaired)),
+            Err(e) => (Err(e), None),
+        };
+        let task = self.finish(id, result);
+        let job = self.jobs.iter().find(|j| j.id == id);
+        let (Some(repaired), Some(job)) = (repaired, job) else {
+            return task;
+        };
+        let path = job.archive.clone();
+        if let Some(password) = self.passwords.get(&path).cloned() {
+            self.passwords.insert(repaired.copy.clone(), password);
+        }
+        // Everything that could be repaired in the copy is repaired.
+        if let Some(damage) = Damage::of(&repaired.problems, Chance::Nothing)
+            && let Ok(stamp) = Stamp::of(&repaired.copy)
+        {
+            self.damage.insert((repaired.copy.clone(), stamp), damage);
+        }
+        let copy = repaired.copy.clone();
+        if let Ok(stamp) = Stamp::of(&path)
+            && let Some(damage) = self.damage.get_mut(&(path, stamp))
+        {
+            damage.repaired = Some(repaired);
+        }
+        if !self.is_idle() || self.goal.is_some() {
+            return task;
+        }
+        // In a folder, the copy is what people wait for.
+        let is_here = matches!(&self.place, Place::Folder(f) if copy.parent() == Some(f));
+        let refresh = self.refresh();
+        if is_here {
+            self.revealed = Some(Place::archive(copy).key());
+        }
+        Task::batch([task, refresh])
     }
 
     /// Unpacks a file to a temporary folder, and opens it from there.
@@ -1385,7 +1561,7 @@ impl App {
         };
         // Each file has its own folder, because another program can still use an older one.
         let folder = temp.path().join((self.next_job + 1).to_string());
-        let (id, stop, progress) = self.add_job(Work::Open, &archive, Some(name.clone()));
+        let (id, stop, progress) = self.add_job(Work::Open, &archive.path, Some(name.clone()));
         in_background(
             move || archive.extract_one(&folder, &inner, &name, &stop, &progress),
             move |r| Message::Unpacked(id, outer, r),
@@ -1446,6 +1622,10 @@ impl App {
                     Message::Deleted,
                 )
             }
+            Some(Dialog::Damaged(path)) => {
+                let path = path.clone();
+                self.repair(path)
+            }
             Some(Dialog::Notice { .. } | Dialog::About) => {
                 self.dialog = None;
                 Task::none()
@@ -1489,6 +1669,11 @@ fn extraction(
     // If the archive has everything in one folder, that would only be a folder in a folder.
     let all = || Part::new(archive.top.iter().cloned().collect(), None);
     (archive.clone(), to, part.cloned().unwrap_or_else(all))
+}
+
+fn is_taf_name(path: &Path) -> bool {
+    let end = path.extension().unwrap_or_default();
+    end.eq_ignore_ascii_case("taf")
 }
 
 fn launch(path: PathBuf) -> Task<Message> {

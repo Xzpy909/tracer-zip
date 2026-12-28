@@ -159,6 +159,10 @@ pub struct Stamp {
 }
 
 impl Stamp {
+    pub fn len(self) -> u64 {
+        self.len
+    }
+
     pub fn of(path: &Path) -> io::Result<Self> {
         let data = fs::metadata(path)?;
         Ok(Stamp {
@@ -230,6 +234,23 @@ pub struct Problem {
 }
 
 impl Problem {
+    /// Something about the archive itself, as a whole sentence.
+    pub fn whole(what: impl Into<String>) -> Self {
+        Problem {
+            path: String::new(),
+            what: what.into(),
+            is_damage: true,
+        }
+    }
+
+    /// Why nothing more could be read.
+    fn rest(error: &Error) -> Self {
+        Problem {
+            is_damage: matches!(error, Error::Damaged(_)),
+            ..Problem::whole(format!("The rest of the archive: {error}"))
+        }
+    }
+
     fn new(path: impl Into<String>, error: &Error) -> Self {
         Problem {
             path: path.into(),
@@ -468,13 +489,15 @@ impl Archive {
             .filter(|p| p.what != extract_tracer::SkipReason::Exists.to_string())
             .collect();
         problems.extend(report.failed.iter().map(|(p, e)| Problem::new(p, e)));
-        problems.extend(report.ended_early.iter().map(|e| Problem::new("", e)));
+        problems.extend(report.ended_early.iter().map(Problem::rest));
         Ok(problems)
     }
 
-    /// Unpacks everything without writing it, and returns what is wrong.
-    pub fn test(&self, stop: &Stop, progress: &Progress) -> Result<Vec<Problem>> {
-        progress.total.store(self.size, Ordering::Relaxed);
+    /// Unpacks everything without writing it, and returns what is wrong. `later` is how much there
+    /// is to do afterwards, for the progress.
+    pub fn test(&self, stop: &Stop, progress: &Progress, later: u64) -> Result<Vec<Problem>> {
+        progress.done.store(0, Ordering::Relaxed);
+        progress.total.store(self.size + later, Ordering::Relaxed);
         let mut problems = Vec::new();
         let mut walk = self.walk()?;
         let mut done = 0;
@@ -483,7 +506,7 @@ impl Archive {
                 Ok(Some(f)) => f,
                 Ok(None) => break,
                 Err(e) => {
-                    problems.push(Problem::new("", &e));
+                    problems.push(Problem::rest(&e));
                     break;
                 }
             };

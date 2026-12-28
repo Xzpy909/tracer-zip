@@ -12,9 +12,9 @@ A fast file manager for archives, written in Rust, that needs little memory.
 ## Status
  
 The file manager works: browsing folders and archives, extracting, testing, and renaming and deleting
-files on the disk. It also makes new TAF and ZIP archives, with passwords and recovery data for TAF.
-Changing archives, repairing them and the other formats come later. The rest of this page describes
-the plan.
+files on the disk. It also makes new TAF and ZIP archives, with passwords and recovery data for TAF,
+and repairs damaged TAF archives that have recovery data. Changing archives and the other formats come
+later. The rest of this page describes the plan.
  
 `cargo run --release` starts it, and `cargo run --release -- album.zip` opens an archive. It needs
 Rust 1.92.

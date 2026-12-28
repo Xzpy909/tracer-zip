@@ -5,11 +5,13 @@ mod dialogs;
 mod list;
 mod update;
 
-use crate::app::{App, Message, Place, SEARCH};
+use crate::app::{App, Damage, Message, Place, SEARCH};
+use crate::archive::Archive;
 use crate::cut::cut;
 use crate::disk;
 use crate::format;
-use crate::jobs::{Job, Mood};
+use crate::jobs::{Job, Mood, Work};
+use crate::repair::{self, Chance};
 use crate::theme::{self, Icon, MONO, SANS, SANS_BOLD, icon};
 use crate::updater::Updater;
 use iced::widget::{
@@ -26,6 +28,9 @@ impl App {
     pub fn view<'a>(&'a self, updater: &'a Updater) -> Part<'a> {
         let mut main = column![self.tools(), self.list()].width(Fill);
         if let Some(archive) = &self.archive {
+            if let Some(damage) = self.damage() {
+                main = main.push(line()).push(self.damage_strip(archive, damage));
+            }
             main = main.push(line()).push(self.map(archive));
         }
         let body = row![self.side(updater), upright_line(), main].height(Fill);
@@ -304,8 +309,11 @@ impl App {
                 theme::quiet_button(6.0),
             )
         };
+        tools = tools.push(space().width(Fill));
+        if self.can_protect() {
+            tools = tools.push(quiet("Add recovery data", Message::Protect, true));
+        }
         tools = tools.extend([
-            space().width(Fill).into(),
             quiet("Test", Message::Test, can_extract),
             quiet("Rename", Message::Rename, self.can_rename()),
             quiet("Delete", Message::Delete, self.can_delete()),
@@ -315,6 +323,81 @@ impl App {
             .padding([10, 12])
             .width(Fill);
         column![tools, line()].into()
+    }
+
+    /// What is wrong with the archive, and what can be done about it.
+    fn damage_strip<'a>(&self, archive: &Archive, damage: &'a Damage) -> Part<'a> {
+        let copy = damage.repaired.as_ref().filter(|r| r.copy.exists());
+        let can_repair = self.can_repair();
+        let (title, color, about) = if self.is_doing(Work::Repair) {
+            (
+                "Repairing".into(),
+                theme::TEXT,
+                "This writes a new file, and does not change the damaged archive.",
+            )
+        } else if let Some(copy) = copy {
+            let files = copy.problems.iter().filter(|p| !p.path.is_empty());
+            let (title, color) = match files.count() {
+                _ if copy.problems.is_empty() => ("Repaired".into(), theme::GOOD),
+                0 => ("Repaired as far as possible".into(), theme::WARM),
+                n => {
+                    let files = format::count(n, "file");
+                    (format!("Repaired, except for {files}"), theme::WARM)
+                }
+            };
+            let about =
+                "The damaged archive is still there. Look at the copy before you delete it.";
+            (title, color, about)
+        } else {
+            let about = match damage.chance {
+                Chance::All if can_repair => "The recovery data can repair all of it.",
+                Chance::Some if can_repair => {
+                    "There is too much damage for some of it. The recovery data can repair the rest."
+                }
+                Chance::All | Chance::Some => "Extract this archive to repair it.",
+                Chance::Nothing => "There is not enough recovery data for it.",
+                Chance::Missing => "There is no recovery data to repair it with.",
+            };
+            let title = match damage.paths.len() {
+                0 => "Damaged".into(),
+                n => format!("{} damaged", format::count(n, "file")),
+            };
+            (title, theme::WARM, about)
+        };
+        let words = column![
+            text(title).size(13).font(SANS_BOLD).color(color),
+            text(about).size(13).color(theme::SOFT),
+        ];
+        let mut strip = row![words.width(Fill)].spacing(8).align_y(Center);
+        if can_repair {
+            let target = repair::copy_of(&archive.path);
+            let target = target.file_name().unwrap_or_default().to_string_lossy();
+            let label = match damage.chance {
+                Chance::Some => "Repair the rest",
+                _ => "Repair",
+            };
+            let repair = Message::Repair(archive.path.clone());
+            strip = strip.extend([
+                text("to").size(13).color(theme::MUTED).into(),
+                container(cut(target.into_owned(), 12.0, MONO, theme::TEXT))
+                    .max_width(280)
+                    .into(),
+                space().width(4).into(),
+                word(label, Some(repair), theme::main_button),
+            ]);
+        } else if let Some(copy) = copy {
+            let open = Message::Go(Place::archive(copy.copy.clone()));
+            strip = strip.push(word(
+                "Open the repaired copy",
+                Some(open),
+                theme::plain_button,
+            ));
+        }
+        container(strip)
+            .style(theme::fill(theme::FOOT))
+            .padding(iced::padding::vertical(11).left(18).right(12))
+            .width(Fill)
+            .into()
     }
 
     fn extract_label(&self) -> String {

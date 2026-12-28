@@ -2,7 +2,7 @@
 
 use iced::border::Radius;
 use iced::font::{Family, Weight};
-use iced::widget::{button, container, scrollable, svg, text_input};
+use iced::widget::{button, checkbox, container, scrollable, svg, text_input};
 use iced::{Border, Color, Element, Font, Theme, color};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -265,6 +265,43 @@ pub fn place_button(is_here: bool) -> impl Fn(&Theme, button::Status) -> button:
             style.background = Some(PICKED.into());
         }
         style
+    }
+}
+
+/// One of several choices next to each other.
+pub fn choice(is_on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let style = if is_on {
+            button_style(Some(color!(0x3a3a3f)), color!(0x4a4a50), Color::WHITE, 4.0)
+        } else {
+            let color = match status {
+                button::Status::Hovered => Color::WHITE,
+                _ => MUTED,
+            };
+            button_style(None, Color::TRANSPARENT, color, 4.0)
+        };
+        dim(style, status)
+    }
+}
+
+pub fn check(_: &Theme, status: checkbox::Status) -> checkbox::Style {
+    let (is_checked, is_possible) = match status {
+        checkbox::Status::Active { is_checked } | checkbox::Status::Hovered { is_checked } => {
+            (is_checked, true)
+        }
+        checkbox::Status::Disabled { is_checked } => (is_checked, false),
+    };
+    let alpha = if is_possible { 1.0 } else { 0.45 };
+    let (back, edge) = if is_checked {
+        (SILVER, SILVER)
+    } else {
+        (FIELD, color!(0x6b6b72))
+    };
+    checkbox::Style {
+        background: back.scale_alpha(alpha).into(),
+        icon_color: INK,
+        border: border(edge.scale_alpha(alpha), 4),
+        text_color: Some(TEXT.scale_alpha(alpha)),
     }
 }
 

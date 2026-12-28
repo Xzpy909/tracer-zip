@@ -76,6 +76,26 @@ pub fn rename(folder: &Path, old: &str, new: &str) -> io::Result<()> {
     fs::rename(from, to)
 }
 
+/// Where deleted files go.
+pub const BIN: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "trash"
+};
+
+/// Moves files and folders to where they can be found again.
+pub fn delete(paths: &[PathBuf]) -> Result<(), String> {
+    trash::delete_all(paths).map_err(|e| {
+        let about = format!("They could not be moved to the {BIN}.");
+        match e {
+            trash::Error::Os { description, .. } | trash::Error::Unknown { description } => {
+                format!("{about} {description}")
+            }
+            _ => about,
+        }
+    })
+}
+
 /// The folders that lead to this one, with it as the last one.
 pub fn crumbs(path: &Path) -> Vec<(String, PathBuf)> {
     let mut crumbs: Vec<_> = path

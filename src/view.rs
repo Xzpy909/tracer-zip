@@ -1,5 +1,6 @@
 //! Draws the window.
 
+mod create;
 mod dialogs;
 mod list;
 
@@ -17,7 +18,7 @@ use iced::window::Direction;
 use iced::{Center, Color, Element, Fill, Length, mouse};
 use std::borrow::Cow;
 
-type Part<'a> = Element<'a, Message>;
+type Part<'a, M = Message> = Element<'a, M>;
 
 impl App {
     pub fn view(&self) -> Part<'_> {
@@ -266,8 +267,8 @@ impl App {
         let can_extract = self.can_extract();
         let mut tools = row![].spacing(6).align_y(Center);
         if !is_archive {
-            // The window for this comes next.
-            tools = tools.push(word("Add to archive", None, theme::plain_button));
+            let add = self.can_add().then_some(Message::Add);
+            tools = tools.push(word("Add to archive", add, theme::plain_button));
         }
         if can_extract {
             let label = self.extract_label();
@@ -467,7 +468,7 @@ fn place_button<'a>(
         .into()
 }
 
-fn line<'a>() -> Part<'a> {
+fn line<'a, M: 'a>() -> Part<'a, M> {
     container(space())
         .style(theme::fill(theme::LINE))
         .width(Fill)
@@ -475,7 +476,7 @@ fn line<'a>() -> Part<'a> {
         .into()
 }
 
-fn upright_line<'a>() -> Part<'a> {
+fn upright_line<'a, M: 'a>() -> Part<'a, M> {
     container(space())
         .style(theme::fill(theme::LINE))
         .width(1)
@@ -483,7 +484,7 @@ fn upright_line<'a>() -> Part<'a> {
         .into()
 }
 
-fn thin_scroll<'a>(content: impl Into<Part<'a>>) -> scrollable::Scrollable<'a, Message> {
+fn thin_scroll<'a, M: 'a>(content: impl Into<Part<'a, M>>) -> scrollable::Scrollable<'a, M> {
     scrollable(content)
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(8).scroller_width(6),
@@ -492,7 +493,7 @@ fn thin_scroll<'a>(content: impl Into<Part<'a>>) -> scrollable::Scrollable<'a, M
         .width(Fill)
 }
 
-fn tip<'a>(content: impl Into<Part<'a>>, name: &'a str) -> Part<'a> {
+fn tip<'a, M: 'a>(content: impl Into<Part<'a, M>>, name: &'a str) -> Part<'a, M> {
     let label = container(text(name).size(12))
         .style(theme::boxed(theme::CARD, theme::EDGE, 5.0))
         .padding([3, 7]);
@@ -502,7 +503,7 @@ fn tip<'a>(content: impl Into<Part<'a>>, name: &'a str) -> Part<'a> {
         .into()
 }
 
-fn icon_button<'a>(i: Icon, name: &'a str, message: Option<Message>) -> Part<'a> {
+fn icon_button<'a, M: Clone + 'a>(i: Icon, name: &'a str, message: Option<M>) -> Part<'a, M> {
     let color = if message.is_some() {
         theme::TEXT
     } else {
@@ -519,11 +520,11 @@ fn icon_button<'a>(i: Icon, name: &'a str, message: Option<Message>) -> Part<'a>
 }
 
 /// A button with a word.
-fn word<'a>(
+fn word<'a, M: Clone + 'a>(
     label: impl Into<Cow<'a, str>>,
-    message: Option<Message>,
+    message: Option<M>,
     style: impl Fn(&iced::Theme, button::Status) -> button::Style + 'a,
-) -> Part<'a> {
+) -> Part<'a, M> {
     let label = text(label.into()).size(13).wrapping(text::Wrapping::None);
     button(container(label).center_y(Fill))
         .on_press_maybe(message)

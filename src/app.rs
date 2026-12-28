@@ -10,7 +10,7 @@ use extract_tracer::{Existing, Stop};
 use iced::keyboard::{self, Modifiers, key::Named};
 use iced::widget::operation;
 use iced::widget::scrollable::{AbsoluteOffset, Viewport};
-use iced::{Size, Subscription, Task, event, mouse, window};
+use iced::{Size, Task, event, mouse, window};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -168,6 +168,8 @@ pub enum Message {
     Tick,
     // Going somewhere
     Go(Place),
+    /// Goes to the folder of a file, and selects it.
+    Reveal(PathBuf),
     Back,
     Forward,
     Up,
@@ -186,6 +188,8 @@ pub enum Message {
     Enter(usize),
     Scrolled(Viewport),
     // The buttons
+    /// The program opens another window for this.
+    Add,
     Extract,
     Test,
     Target(String),
@@ -211,6 +215,7 @@ pub enum Message {
 }
 
 pub struct App {
+    pub id: window::Id,
     pub place: Place,
     past: Vec<Place>,
     future: Vec<Place>,
@@ -238,6 +243,8 @@ pub struct App {
     pub scrolled: f32,
     list_height: Option<f32>,
     pub renaming: Option<(Key, String)>,
+    /// Something to select when its folder is shown.
+    revealed: Option<Key>,
     /// A folder for extracting that the user chose.
     own_target: Option<String>,
 
@@ -291,11 +298,37 @@ pub fn load(
     }
 }
 
+/// What a window does with something that happens to it.
+pub fn event(event: iced::Event, status: event::Status) -> Option<Message> {
+    match event {
+        iced::Event::Window(event) => match event {
+            window::Event::Opened { size, .. } | window::Event::Resized(size) => {
+                Some(Message::Resized(size))
+            }
+            window::Event::Focused => Some(Message::Focused),
+            window::Event::FileDropped(path) => Some(Message::Dropped(path)),
+            window::Event::CloseRequested => Some(Message::Close),
+            _ => None,
+        },
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            let is_free = status == event::Status::Ignored;
+            Some(Message::Key(key, modifiers, is_free))
+        }
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Back)) => Some(Message::Back),
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Forward)) => {
+            Some(Message::Forward)
+        }
+        _ => None,
+    }
+}
+
 impl App {
     /// Starts at a folder or an archive, or at home.
-    pub fn new(start: Option<PathBuf>) -> (Self, Task<Message>) {
+    pub fn new(id: window::Id, start: Option<PathBuf>) -> (Self, Task<Message>) {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let mut app = App {
+            id,
             place: Place::Folder(home.clone()),
             past: Vec::new(),
             future: Vec::new(),
@@ -317,6 +350,7 @@ impl App {
             scrolled: 0.0,
             list_height: None,
             renaming: None,
+            revealed: None,
             own_target: None,
             drives: Vec::new(),
             places: disk::places(),
@@ -351,51 +385,21 @@ impl App {
         }
     }
 
-    pub fn subscription(&self) -> Subscription<Message> {
-        let events = event::listen_with(|event, status, _| match event {
-            iced::Event::Window(event) => match event {
-                window::Event::Opened { size, .. } | window::Event::Resized(size) => {
-                    Some(Message::Resized(size))
-                }
-                window::Event::Focused => Some(Message::Focused),
-                window::Event::FileDropped(path) => Some(Message::Dropped(path)),
-                window::Event::CloseRequested => Some(Message::Close),
-                _ => None,
-            },
-            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
-                Some(Message::Modifiers(m))
-            }
-            iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-                let is_free = status == event::Status::Ignored;
-                Some(Message::Key(key, modifiers, is_free))
-            }
-            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Back)) => {
-                Some(Message::Back)
-            }
-            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Forward)) => {
-                Some(Message::Forward)
-            }
-            _ => None,
-        });
-        let is_busy = self.closing.is_some() || self.jobs.iter().any(Job::is_running);
-        let ticks = if is_busy {
-            iced::time::every(Duration::from_millis(200)).map(|_| Message::Tick)
-        } else {
-            Subscription::none()
-        };
-        Subscription::batch([events, ticks])
+    /// Whether there are tasks to look at again and again.
+    pub fn is_busy(&self) -> bool {
+        self.closing.is_some() || self.jobs.iter().any(Job::is_running)
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Drag => return window::latest().and_then(window::drag),
+            Message::Drag => return window::drag(self.id),
             Message::Resize(direction) => {
-                return window::latest().and_then(move |id| window::drag_resize(id, direction));
+                return window::drag_resize(self.id, direction);
             }
             Message::Minimize => {
-                return window::latest().and_then(|id| window::minimize(id, true));
+                return window::minimize(self.id, true);
             }
-            Message::Maximize => return window::latest().and_then(window::toggle_maximize),
+            Message::Maximize => return window::toggle_maximize(self.id),
             Message::Close => {
                 for job in &self.jobs {
                     job.stop.stop();
@@ -406,9 +410,7 @@ impl App {
             Message::Resized(size) => {
                 self.window = size;
                 self.list_height = None;
-                return window::latest()
-                    .and_then(window::is_maximized)
-                    .map(Message::Maximized);
+                return window::is_maximized(self.id).map(Message::Maximized);
             }
             Message::Maximized(yes) => self.is_maximized = yes,
             Message::Focused => {
@@ -428,6 +430,13 @@ impl App {
             Message::Tick => return self.close_if_ready(),
 
             Message::Go(place) => return self.visit(place, Step::New),
+            Message::Reveal(path) => {
+                let place = Place::archive(path);
+                let folder = Place::Folder(place.folder().to_owned());
+                let task = self.visit(folder, Step::New);
+                self.revealed = Some(place.key());
+                return task;
+            }
             Message::Back => {
                 if self.dialog.is_none()
                     && let Some(place) = self.past.last().cloned()
@@ -493,6 +502,7 @@ impl App {
                 self.list_height = Some(viewport.bounds().height);
             }
 
+            Message::Add => {}
             Message::Extract => return self.extract(),
             Message::Test => return self.test(),
             Message::Target(text) => self.own_target = Some(text),
@@ -828,6 +838,7 @@ impl App {
 
     fn pursue(&mut self, goal: Goal) -> Task<Message> {
         self.goal = Some(goal);
+        self.revealed = None;
         self.dialog = None;
         self.trying = None;
         self.advance()
@@ -1056,8 +1067,15 @@ impl App {
         self.has_started = true;
         self.arrange();
         self.mark_damage();
+        let revealed = self.revealed.take();
+        let revealed = revealed.filter(|k| self.shown_rows().any(|r| r.key == *k));
+        if let Some(key) = &revealed {
+            self.picked = [key.clone()].into();
+            (self.anchor, self.cursor) = (revealed.clone(), revealed.clone());
+        }
         if is_same {
-            return Task::none();
+            let at = revealed.and_then(|k| self.shown_rows().position(|r| r.key == k));
+            return at.map_or_else(Task::none, |i| self.scroll_to_row(i));
         }
         self.scrolled = 0.0;
         self.list_height = None;
@@ -1121,6 +1139,10 @@ impl App {
         picked.peek().is_some() && picked.all(Row::is_archive)
     }
 
+    pub fn can_add(&self) -> bool {
+        !self.place.is_archive() && !self.picked.is_empty()
+    }
+
     // Archives cannot be changed yet.
     pub fn can_rename(&self) -> bool {
         !self.place.is_archive() && self.picked.len() == 1
@@ -1151,6 +1173,13 @@ impl App {
             None => folder.to_owned(),
         };
         path.to_string_lossy().into_owned()
+    }
+
+    /// What is selected, in the order of the list.
+    pub fn sources(&self) -> Vec<PathBuf> {
+        let mut paths = self.picked_paths();
+        paths.reverse();
+        paths
     }
 
     fn picked_paths(&self) -> Vec<PathBuf> {
@@ -1398,7 +1427,7 @@ impl App {
                 let paths: Vec<_> = keys.iter().map(|k| folder.join(&k.name)).collect();
                 self.dialog = None;
                 in_background(
-                    move || trash::delete_all(paths).map_err(Error::other),
+                    move || disk::delete(&paths).map_err(Error::Other),
                     Message::Deleted,
                 )
             }
@@ -1422,7 +1451,7 @@ impl App {
     fn close_if_ready(&mut self) -> Task<Message> {
         match self.closing {
             Some(since) if since.elapsed() > PATIENCE || !self.jobs.iter().any(Job::is_running) => {
-                iced::exit()
+                window::close(self.id)
             }
             _ => Task::none(),
         }

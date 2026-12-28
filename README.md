@@ -36,6 +36,11 @@ Rust 1.92.
 The installer for Windows adds "Tracer Zip" to the menu that opens with a right click on files, folders
 and archives. In Windows 11, it is under "Show more options". `menu/` has the small library that does this.
  
+## TAF archives in Windows
+
+The installer makes Tracer Zip the program for `.taf` files, so a double click opens them. They have the
+icon of [taf-tracer](https://github.com/Xzpy909/taf-tracer).
+
 ## Updates
  
 Once a day, Tracer Zip asks GitHub whether there is a newer version. It downloads the update, checks its

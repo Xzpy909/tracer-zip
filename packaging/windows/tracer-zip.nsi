@@ -16,6 +16,8 @@ SetCompressor /SOLID lzma
 ; The menu of the Explorer. menu/src/lib.rs has the same number.
 !define MENU "{6B1F0C52-8E0D-4C7E-9A35-D2F47C10B8E4}"
 !define CLASSES "Software\Classes"
+; What .taf files are for Windows
+!define TAF "TracerZip.taf"
 !define PAGE "https://github.com/Xzpy909/tracer-zip"
 
 Name "${APP}"
@@ -88,6 +90,20 @@ Section "${APP}"
   File "/oname=Licenses.txt" "${LICENSES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${KEY}" "InstallDir" "$INSTDIR"
+
+  ; Tracer Zip opens .taf files, and they have the icon of the format. If the user picks another
+  ; program for them, Windows keeps that somewhere else, and it counts more than this.
+  SetOverwrite try
+  File "..\..\assets\taf-archive.ico"
+  SetOverwrite on
+  ClearErrors
+  WriteRegStr HKCU "${CLASSES}\${TAF}" "" "TAF archive"
+  WriteRegStr HKCU "${CLASSES}\${TAF}\DefaultIcon" "" "$INSTDIR\taf-archive.ico"
+  WriteRegStr HKCU "${CLASSES}\${TAF}\shell\open" "FriendlyAppName" "${APP}"
+  WriteRegStr HKCU "${CLASSES}\${TAF}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  WriteRegStr HKCU "${CLASSES}\.taf" "" "${TAF}"
+  WriteRegStr HKCU "${CLASSES}\.taf\OpenWithProgids" "${TAF}" ""
+  ${RefreshShellIcons}
 
   ; For the list of installed apps
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${APP}"
@@ -178,12 +194,22 @@ Section "Uninstall"
   DeleteRegKey HKCU "${CLASSES}\*\shellex\ContextMenuHandlers\${APP}"
   DeleteRegKey HKCU "${CLASSES}\Directory\shellex\ContextMenuHandlers\${APP}"
   DeleteRegKey HKCU "${CLASSES}\CLSID\${MENU}"
+  ; Another program can have taken over .taf files since then.
+  ReadRegStr $0 HKCU "${CLASSES}\.taf" ""
+  ${If} $0 == "${TAF}"
+    DeleteRegValue HKCU "${CLASSES}\.taf" ""
+  ${EndIf}
+  DeleteRegValue HKCU "${CLASSES}\.taf\OpenWithProgids" "${TAF}"
+  DeleteRegKey /ifempty HKCU "${CLASSES}\.taf\OpenWithProgids"
+  DeleteRegKey /ifempty HKCU "${CLASSES}\.taf"
+  DeleteRegKey HKCU "${CLASSES}\${TAF}"
   ${RefreshShellIcons}
   ; If the Explorer still has it open, Windows only deletes it at the next start.
   Delete /REBOOTOK "$INSTDIR\tracer-zip-menu.dll"
   Delete /REBOOTOK "$INSTDIR\replaced-*.dll"
   Delete "$INSTDIR\replaced-*.exe"
   Delete "$INSTDIR\Licenses.txt"
+  Delete "$INSTDIR\taf-archive.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"

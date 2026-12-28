@@ -13,7 +13,9 @@ use crate::cut::cut;
 use crate::disk;
 use crate::format;
 use crate::jobs::{Job, Mood, Work};
+use crate::names::archive_ending;
 use crate::repair::{self, Chance};
+use crate::rows::archive_icon;
 use crate::theme::{self, Icon, MONO, SANS, SANS_BOLD, icon};
 use crate::updater::Updater;
 use iced::widget::{
@@ -123,13 +125,16 @@ impl App {
         let mut place = Some(&self.place);
         let mut is_cut = false;
         while let Some(here) = place {
-            let (crumbs, is_archive): (Vec<(String, Place)>, _) = match here {
+            // Folders have no icon here.
+            let (crumbs, archive): (Vec<(String, Place)>, Option<Icon>) = match here {
                 Place::Folder(path) => {
                     let crumbs = disk::crumbs(path).into_iter();
-                    (crumbs.map(|(n, p)| (n, Place::Folder(p))).collect(), false)
+                    (crumbs.map(|(n, p)| (n, Place::Folder(p))).collect(), None)
                 }
                 Place::Archive { path, inner, outer } => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let format = archive_ending(&name).map_or("", |(_, format)| format);
+                    let icon = archive_icon(format);
                     let crumb = |i: usize, name: String| {
                         let inner = inner[..i].to_vec();
                         let (path, outer) = (path.clone(), outer.clone());
@@ -138,9 +143,10 @@ impl App {
                     let first = crumb(0, name.into_owned());
                     let others = inner.iter().enumerate();
                     let others = others.map(|(i, name)| crumb(i + 1, name.clone()));
-                    ([first].into_iter().chain(others).collect(), true)
+                    ([first].into_iter().chain(others).collect(), Some(icon))
                 }
             };
+            let is_archive = archive.is_some();
             let mut parts: Vec<Part> = Vec::new();
             for (name, place) in crumbs.into_iter().rev() {
                 let is_last = groups.is_empty() && parts.is_empty();
@@ -160,8 +166,8 @@ impl App {
                     .style(theme::quiet_button(4.0));
                 parts.push(crumb.into());
             }
-            if is_archive {
-                parts.push(icon(Icon::Archive, 15, theme::BRASS));
+            if let Some(archive) = archive {
+                parts.push(icon(archive, 15, theme::BRASS));
             }
             parts.reverse();
             let group = row(parts).spacing(2).align_y(Center);

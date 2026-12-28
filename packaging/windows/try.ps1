@@ -27,6 +27,45 @@ Check "it installs" ((Run $setup "/S") -eq 0)
 Check "the program is there" (Test-Path $exe)
 Check "the shortcut is there" (Test-Path $menu)
 
+# .taf files, as the Explorer sees them
+Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives @"
+using System;
+using System.Runtime.InteropServices;
+public static class Shell {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct Info {
+    public IntPtr Icon; public int Index; public uint Attributes;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string Type;
+  }
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+  static extern IntPtr SHGetFileInfo(string path, uint attributes, ref Info info, int size, uint flags);
+  // The large icon and the type of a file with this name, which does not have to exist
+  public static System.Drawing.Icon Look(string name, out string type) {
+    var info = new Info();
+    SHGetFileInfo(name, 0x80, ref info, Marshal.SizeOf(info), 0x100 | 0x400 | 0x10);
+    type = info.Type;
+    return info.Icon == IntPtr.Zero ? null : System.Drawing.Icon.FromHandle(info.Icon);
+  }
+}
+"@
+function Pixels($icon) {
+  $image = $icon.ToBitmap()
+  (0..($image.Width - 1) | ForEach-Object { $image.GetPixel($_, $_).ToArgb() }) -join " "
+}
+$type = ""
+$icon = [Shell]::Look("Moonforge.taf", [ref]$type)
+Check "Windows knows TAF archives" ($type -eq "TAF archive")
+$ours = [System.Drawing.Icon]::new("$folder\taf-archive.ico", $icon.Width, $icon.Height)
+Check "they have their icon" ((Pixels $icon) -eq (Pixels $ours))
+$taf = "$PSScriptRoot\Moonforge & more.taf"
+"not really an archive" > $taf
+Start-Process $taf
+Start-Sleep 5
+$opened = @(Get-CimInstance Win32_Process -Filter "Name = 'tracer-zip.exe'")
+Check "Tracer Zip opens them" ($opened.Count -eq 1 -and $opened[0].CommandLine.Contains("`"$taf`""))
+Get-Process tracer-zip | Stop-Process
+
 # The menu, as the Explorer gets it
 $files = "$PSScriptRoot\Moonforge & more"
 $null = mkdir $files
@@ -73,4 +112,5 @@ $null = Run "$folder\uninstall.exe" "/S"
 for ($i = 0; $i -lt 20 -and (Test-Path $folder); $i++) { Start-Sleep 1 }
 Check "nothing is left" (-not (Test-Path $folder))
 Check "not in the menu" (-not (Test-Path -LiteralPath "HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\Tracer Zip"))
+Check "not the program for .taf files" (-not (Test-Path "HKCU:\Software\Classes\.taf") -and -not (Test-Path "HKCU:\Software\Classes\TracerZip.taf"))
 Check "not in the list of apps either" (-not (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Tracer Zip"))

@@ -80,6 +80,8 @@ pub enum Icon {
     Close,
     Folder,
     Archive,
+    /// A TAF archive. It has colours of its own.
+    Taf,
     File,
     Text,
     Picture,
@@ -160,6 +162,10 @@ static HANDLES: LazyLock<HashMap<Icon, svg::Handle>> = LazyLock::new(|| {
             );
             (*icon, svg::Handle::from_memory(image.into_bytes()))
         })
+        .chain([(
+            Icon::Taf,
+            svg::Handle::from_memory(include_bytes!("../assets/taf-archive-small.svg").as_slice()),
+        )])
         .collect()
 });
 
@@ -167,7 +173,9 @@ pub fn icon<'a, M: 'a>(icon: Icon, size: u32, color: Color) -> Element<'a, M> {
     svg(HANDLES[&icon].clone())
         .width(size)
         .height(size)
-        .style(move |_, _| svg::Style { color: Some(color) })
+        .style(move |_, _| svg::Style {
+            color: (icon != Icon::Taf).then_some(color),
+        })
         .into()
 }
 

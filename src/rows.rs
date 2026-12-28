@@ -73,9 +73,18 @@ pub fn compare_rows(a: &Row, b: &Row, column: Column, is_reversed: bool) -> Orde
     (b.key.is_dir.cmp(&a.key.is_dir)).then(order).then(names)
 }
 
+/// The icon for archives of a format, by the name that it has in the list.
+pub fn archive_icon(format: &str) -> Icon {
+    if format == "TAF" {
+        Icon::Taf
+    } else {
+        Icon::Archive
+    }
+}
+
 fn kind_of(name: &str) -> (Icon, String) {
     if let Some((_, format)) = archive_ending(name) {
-        return (Icon::Archive, format!("{format} archive"));
+        return (archive_icon(format), format!("{format} archive"));
     }
     let ending = name.rsplit_once('.').map_or("", |(_, e)| e);
     let (icon, kind) = match &ending.to_ascii_lowercase()[..] {
@@ -213,5 +222,13 @@ mod tests {
         assert_eq!(names(&rows), "yzba");
         rows.sort_by(|a, b| compare_rows(a, b, Column::Name, true));
         assert_eq!(names(&rows), "zyba");
+    }
+
+    #[test]
+    fn taf_archives_have_their_own_icon() {
+        let taf = (Icon::Taf, "TAF archive".to_owned());
+        assert_eq!(kind_of("Moonforge.TAF"), taf);
+        assert_eq!(kind_of("Moonforge.zip").0, Icon::Archive);
+        assert_eq!(kind_of("taf").0, Icon::File);
     }
 }

@@ -53,7 +53,7 @@ If a `.taf` archive is too new to open, Tracer Zip says so and offers to look fo
 |---|---|---|
 | Tracer Archive Format (`.taf`) | yes | yes |
 | ZIP | yes | yes |
-| 7z | yes | yes |
+| 7z | yes | no |
 | tar, also as `.tar.gz` and `.tar.xz` | yes | yes |
 | gzip and xz | yes | yes |
 | RAR | yes | no |

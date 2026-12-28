@@ -3951,6 +3951,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracer-zip-menu"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "tracing"
 version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -6,6 +6,8 @@ on:
   pull_request:
     paths:
       - packaging/**
+      - menu/**
+      - src/command.rs
       - .github/workflows/package.yml
       - Cargo.toml
       - Cargo.lock
@@ -33,11 +35,18 @@ jobs:
             target
           key: package-${{ hashFiles('Cargo.lock') }}
       - run: rustup update stable && rustup default stable
-      - run: cargo build --release --locked
+      - run: cargo build --release --locked --workspace
+      - run: cargo build --release --locked -p tracer-zip-menu --example show
       - uses: actions/upload-artifact@v5
         with:
           name: program
-          path: target/release/tracer-zip.exe
+          path: |
+            target/release/tracer-zip.exe
+            target/release/tracer_zip_menu.dll
+      - uses: actions/upload-artifact@v5
+        with:
+          name: show
+          path: target/release/examples/show.exe
 
   installer:
     needs: program
@@ -56,7 +65,7 @@ jobs:
         with:
           name: program
           path: program
-      - run: packaging/build.sh program/tracer-zip.exe
+      - run: packaging/build.sh program/tracer-zip.exe program/tracer_zip_menu.dll
       - uses: actions/upload-artifact@v5
         with:
           name: installer
@@ -70,6 +79,9 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: installer
+      - uses: actions/download-artifact@v5
+        with:
+          name: show
       - name: Install, update while it is open, and uninstall
         shell: pwsh
         run: |
@@ -89,6 +101,26 @@ jobs:
           Check "it installs" ((Run $setup "/S") -eq 0)
           Check "the program is there" (Test-Path $exe)
           Check "the shortcut is there" (Test-Path $menu)
+
+          # The menu, as the Explorer gets it
+          $files = "$env:RUNNER_TEMP\Moonforge & more"
+          $null = mkdir $files
+          "a forge on the moon" > "$files\notes.txt"
+          function Menu($file, $entry) {
+            $lines = .\show.exe $file $entry
+            if ($LASTEXITCODE) { throw "The menu does not work for $file" }
+            $lines
+          }
+          $lines = Menu $files "Add to ZIP"
+          $lines
+          Check "the menu has the name" (($lines -join "`n") -match "Add to ZIP \| Moonforge && more\.zip")
+          $zip = "$env:RUNNER_TEMP\Moonforge & more.zip"
+          Check "the menu makes an archive" (Test-Path $zip)
+          Remove-Item $files -Recurse
+          Menu $zip "Extract to folder"
+          Check "the menu extracts it" (Test-Path "$files\notes.txt")
+          Get-Process tracer-zip -ErrorAction Ignore | Stop-Process
+
           $old = Start-Process $exe -PassThru
           Start-Sleep 5
           Remove-Item $menu
@@ -107,6 +139,7 @@ jobs:
           $null = Run "$folder\uninstall.exe" "/S"
           for ($i = 0; $i -lt 20 -and (Test-Path $folder); $i++) { Start-Sleep 1 }
           Check "nothing is left" (-not (Test-Path $folder))
+          Check "not in the menu" (-not (Test-Path -LiteralPath "HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\Tracer Zip"))
           Check "not in the list of apps either" (-not (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Tracer Zip"))
 
   release:

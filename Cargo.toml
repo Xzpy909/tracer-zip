@@ -1,3 +1,6 @@
+[workspace]
+members = ["menu"]
+
 [package]
 name = "tracer-zip"
 version = "0.1.0"

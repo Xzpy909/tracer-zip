@@ -202,7 +202,7 @@ pub fn protect(archive: &Archive, stop: &Stop, progress: &Progress) -> Result<Ve
 /// Where the repaired copy of an archive goes. Nothing is there yet.
 pub fn copy_of(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let stem = crate::rows::stem(&name);
+    let stem = crate::names::stem(&name);
     let mut copy = path.with_file_name(format!("{stem} repaired.taf"));
     let mut number = 2;
     while copy.symlink_metadata().is_ok() {

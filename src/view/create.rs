@@ -1,6 +1,6 @@
 //! Draws the window that makes an archive.
 
-use super::{Part as AnyPart, icon_button, line, word};
+use super::{Part as AnyPart, frame, icon_button, word};
 use crate::create::{Create, Message, Run, Step, There};
 use crate::cut::cut;
 use crate::disk::BIN;
@@ -9,8 +9,7 @@ use crate::map::{Sample, Trace};
 use crate::pack::{self, Answer, Format, Live, Phase, Profile, Report};
 use crate::theme::{self, Icon, MONO, MONO_BOLD, SANS, SANS_BOLD, icon};
 use iced::widget::{
-    Space, button, canvas, checkbox, column, container, mouse_area, pin, row, space, stack, text,
-    text_input,
+    Space, button, canvas, checkbox, column, container, pin, row, space, stack, text, text_input,
 };
 use iced::{Bottom, Center, Color, Element, Fill};
 use std::time::Duration;
@@ -41,22 +40,11 @@ impl Create {
         let can_minimize = !matches!(self.step, Step::Asking);
         let minimize =
             can_minimize.then(|| icon_button(Icon::Minimize, "Minimize", Some(Message::Minimize)));
-        let top = row![
-            theme::logo(),
-            text(title).size(13).font(SANS_BOLD),
-            container(cut(name, 13.0, SANS, theme::MUTED)).width(Fill),
-            row![
-                minimize,
-                icon_button(Icon::Close, "Close", Some(Message::Close))
-            ],
-        ]
-        .spacing(12)
-        .align_y(Center);
-        let top = container(top)
-            .padding(iced::padding::left(12).right(8))
-            .width(Fill)
-            .center_y(46);
-        let (body, foot) = match &self.step {
+        let controls = row![
+            minimize,
+            icon_button(Icon::Close, "Close", Some(Message::Close))
+        ];
+        let (body, foot): (Part, _) = match &self.step {
             Step::Asking => (self.questions(), self.question_buttons()),
             Step::Working(run) => (self.work(run), run.buttons()),
             Step::Over { run, result } => match result {
@@ -75,29 +63,7 @@ impl Create {
                 ),
             },
         };
-        let foot = container(foot.spacing(8).align_y(Center))
-            .style(theme::fill(theme::FOOT))
-            .padding(iced::padding::left(24).right(16))
-            .width(Fill)
-            .center_y(60);
-        let window = column![
-            mouse_area(top).on_press(Message::Drag),
-            line(),
-            container(body)
-                .padding(iced::padding::horizontal(24).top(16))
-                .width(Fill)
-                .height(Fill)
-                .clip(true),
-            line(),
-            foot,
-        ];
-        // Not every system draws an edge or a shadow, and this can be over the file manager.
-        container(window)
-            .style(theme::boxed(theme::PANEL, theme::EDGE, 0.0))
-            .padding(1)
-            .width(Fill)
-            .height(Fill)
-            .into()
+        frame(title, name, controls, body, foot, Message::Drag)
     }
 
     // Asking

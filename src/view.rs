@@ -3,6 +3,8 @@
 mod create;
 mod dialogs;
 mod list;
+mod small;
+mod sums;
 mod update;
 
 use crate::app::{App, Damage, Message, Place, SEARCH};
@@ -494,11 +496,7 @@ fn job_card(job: &Job) -> Part<'_> {
     };
     let bar = progress_bar(0.0..=1.0, job.share())
         .girth(3)
-        .style(|_| progress_bar::Style {
-            background: Color::from_rgb8(0x15, 0x15, 0x17).into(),
-            bar: theme::SILVER.into(),
-            border: iced::border::rounded(2),
-        });
+        .style(theme::progress);
     let mut card = column![
         container(cut(&job.name, 12.0, SANS, theme::TEXT)).padding(iced::padding::right(20)),
         container(bar).padding([5, 0]),
@@ -571,6 +569,52 @@ fn upright_line<'a, M: 'a>() -> Part<'a, M> {
     container(space())
         .style(theme::fill(theme::LINE))
         .width(1)
+        .height(Fill)
+        .into()
+}
+
+/// A window of its own, with a title bar and a line for the buttons.
+fn frame<'a, M: Clone + 'a>(
+    title: &'a str,
+    name: String,
+    controls: impl Into<Part<'a, M>>,
+    body: impl Into<Part<'a, M>>,
+    foot: iced::widget::Row<'a, M>,
+    drag: M,
+) -> Part<'a, M> {
+    let top = row![
+        theme::logo(),
+        text(title).size(13).font(SANS_BOLD),
+        container(cut(name, 13.0, SANS, theme::MUTED)).width(Fill),
+        controls.into(),
+    ]
+    .spacing(12)
+    .align_y(Center);
+    let top = container(top)
+        .padding(iced::padding::left(12).right(8))
+        .width(Fill)
+        .center_y(46);
+    let foot = container(foot.spacing(8).align_y(Center))
+        .style(theme::fill(theme::FOOT))
+        .padding(iced::padding::left(24).right(16))
+        .width(Fill)
+        .center_y(60);
+    let window = column![
+        mouse_area(top).on_press(drag),
+        line(),
+        container(body)
+            .padding(iced::padding::horizontal(24).top(16))
+            .width(Fill)
+            .height(Fill)
+            .clip(true),
+        line(),
+        foot,
+    ];
+    // Not every system draws an edge or a shadow, and this can be over the file manager.
+    container(window)
+        .style(theme::boxed(theme::PANEL, theme::EDGE, 0.0))
+        .padding(1)
+        .width(Fill)
         .height(Fill)
         .into()
 }

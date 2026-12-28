@@ -2,6 +2,7 @@
 
 use crate::archive::Archive;
 use crate::format::compare;
+use crate::names::archive_ending;
 use crate::paths::{Key, parts};
 use crate::theme::Icon;
 use std::cmp::Ordering;
@@ -70,49 +71,6 @@ pub fn compare_rows(a: &Row, b: &Row, column: Column, is_reversed: bool) -> Orde
     };
     let order = if is_reversed { order.reverse() } else { order };
     (b.key.is_dir.cmp(&a.key.is_dir)).then(order).then(names)
-}
-
-/// The endings of the archives that can be opened. The longer ones come first.
-const ARCHIVES: [(&str, &str); 13] = [
-    (".tar.gz", "tar.gz"),
-    (".tar.xz", "tar.xz"),
-    (".tgz", "tar.gz"),
-    (".txz", "tar.xz"),
-    (".taf", "TAF"),
-    (".zip", "ZIP"),
-    (".7z", "7z"),
-    (".rar", "RAR"),
-    (".tar", "tar"),
-    (".gz", "gzip"),
-    (".xz", "xz"),
-    (".cbz", "ZIP"),
-    (".cbr", "RAR"),
-];
-
-/// The ending of the name of an archive, and the name of the format.
-fn archive_ending(name: &str) -> Option<(&'static str, &'static str)> {
-    ARCHIVES.into_iter().find(|(ending, _)| {
-        name.len()
-            .checked_sub(ending.len())
-            .and_then(|at| name.get(at..))
-            .is_some_and(|e| e.eq_ignore_ascii_case(ending))
-    })
-}
-
-pub fn is_archive_name(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|n| archive_ending(&n.to_string_lossy()).is_some())
-}
-
-/// The name of an archive without its ending, for the folder that it is extracted to.
-pub fn stem(name: &str) -> &str {
-    let stem = match archive_ending(name) {
-        Some((ending, _)) => &name[..name.len() - ending.len()],
-        None => name.rsplit_once('.').map_or(name, |(stem, _)| stem),
-    };
-    // Windows cannot have folders whose names end like this.
-    let stem = stem.trim_end_matches(['.', ' ']);
-    if stem.is_empty() { "archive" } else { stem }
 }
 
 fn kind_of(name: &str) -> (Icon, String) {
@@ -231,17 +189,6 @@ pub fn of_archive(archive: &Archive, folder: &[String]) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names_of_folders() {
-        assert_eq!(stem("Whiplash.tar.xz"), "Whiplash");
-        assert_eq!(stem("Calypso 1.2.7Z"), "Calypso 1.2");
-        assert_eq!(stem("notes. .zip"), "notes");
-        assert_eq!(stem(".zip"), "archive");
-        assert_eq!(stem("Moonforge.pak"), "Moonforge");
-        // The end of this is not at the start of a letter.
-        assert_eq!(archive_ending("é7z"), None);
-    }
 
     #[test]
     fn folders_come_first() {

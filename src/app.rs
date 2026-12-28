@@ -3,9 +3,10 @@
 use crate::archive::{Archive, Error, Format, Password, Problem, Progress, Result, Stamp};
 use crate::disk::{self, Drive};
 use crate::jobs::{Job, State, Work, in_background};
+use crate::names::{is_archive_name, stem};
 use crate::paths::{Key, Part, parts};
 use crate::repair::{self, Chance, Repaired, Tested};
-use crate::rows::{self, Column, Row, compare_rows, is_archive_name, stem};
+use crate::rows::{self, Column, Row, compare_rows};
 use crate::theme::Icon;
 use crate::updater;
 use extract_tracer::{Existing, Stop};
@@ -24,6 +25,8 @@ pub const RENAME: &str = "rename";
 pub const SECRET: &str = "secret";
 /// The height of a row in the list.
 pub const ROW: f32 = 30.0;
+/// The size of a small window when it opens.
+pub const SMALL: Size = Size::new(440.0, 180.0);
 /// How many archives stay open for going back to them.
 const KEPT: usize = 3;
 /// How many places can be gone back to.
@@ -253,8 +256,39 @@ pub enum Message {
     Update(updater::Message),
 }
 
+/// What a small window without the file manager is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Small {
+    Extract(To),
+    Test,
+}
+
+impl Small {
+    pub fn verb(self) -> &'static str {
+        match self {
+            Small::Extract(_) => "Extract",
+            Small::Test => "Test",
+        }
+    }
+}
+
+/// Where a small window extracts to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum To {
+    /// Next to the archive.
+    Here,
+    /// A folder with the name of the archive, next to it.
+    Folder,
+    /// It asks for the folder.
+    Chosen,
+}
+
 pub struct App {
     pub id: window::Id,
+    /// This is set if it is only a small window for a task.
+    pub small: Option<Small>,
+    /// The archives that the small window is for.
+    pub small_paths: Vec<PathBuf>,
     pub place: Place,
     past: Vec<Place>,
     future: Vec<Place>,
@@ -366,9 +400,63 @@ impl App {
     /// Starts at a folder or an archive, or at home.
     pub fn new(id: window::Id, start: Option<PathBuf>) -> (Self, Task<Message>) {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let mut app = App {
+        let mut app = App::empty(id, home.clone());
+        let start = start.and_then(|p| std::path::absolute(p).ok());
+        let go = match start {
+            Some(path) => app.go_to_path(path),
+            None => app.visit(Place::Folder(home), Step::Refresh),
+        };
+        (app, Task::batch([go, look_for_drives()]))
+    }
+
+    /// Does one thing with some archives, in a small window.
+    pub fn small(id: window::Id, small: Small, paths: Vec<PathBuf>) -> (Self, Task<Message>) {
+        let folder = paths.first().and_then(|p| p.parent());
+        let folder = folder.unwrap_or(Path::new("/")).to_owned();
+        let mut app = App::empty(id, folder.clone());
+        app.small = Some(small);
+        app.small_paths = paths;
+        let task = if small == Small::Extract(To::Chosen) {
+            choose_folder(folder)
+        } else {
+            // An empty path is the folder of each archive.
+            app.start_small(PathBuf::new())
+        };
+        (app, task)
+    }
+
+    fn start_small(&mut self, target: PathBuf) -> Task<Message> {
+        let Some(small) = self.small else {
+            return Task::none();
+        };
+        let mut left = self.small_paths.clone();
+        let is_many = left.len() > 1;
+        // They are taken from the end.
+        left.reverse();
+        self.pursue(Goal::Use {
+            work: match small {
+                Small::Extract(_) => Work::Extract,
+                Small::Test => Work::Test,
+            },
+            left,
+            ready: Vec::new(),
+            // What is extracted right here keeps the folder that it is in.
+            part: (small == Small::Extract(To::Here)).then(Part::default),
+            target,
+            is_many: match small {
+                Small::Extract(To::Folder) => true,
+                Small::Extract(To::Chosen) => is_many,
+                _ => false,
+            },
+        })
+    }
+
+    fn empty(id: window::Id, home: PathBuf) -> Self {
+        App {
             id,
-            place: Place::Folder(home.clone()),
+            small: None,
+            small_paths: Vec::new(),
+            place: Place::Folder(home),
             past: Vec::new(),
             future: Vec::new(),
             archive: None,
@@ -406,16 +494,13 @@ impl App {
             modifiers: Modifiers::default(),
             has_started: false,
             closing: None,
-        };
-        let start = start.and_then(|p| std::path::absolute(p).ok());
-        let go = match start {
-            Some(path) => app.go_to_path(path),
-            None => app.visit(Place::Folder(home), Step::Refresh),
-        };
-        (app, Task::batch([go, look_for_drives()]))
+        }
     }
 
     pub fn title(&self) -> String {
+        if let Some(small) = self.small {
+            return format!("{} {}", small.verb(), self.small_name());
+        }
         let name = self.place.key().name;
         if name.is_empty() {
             "Tracer Zip".into()
@@ -424,12 +509,60 @@ impl App {
         }
     }
 
+    /// The names of the archives of a small window, as one short text.
+    pub fn small_name(&self) -> String {
+        crate::names::short_list(&self.small_paths)
+    }
+
+    /// Closes the small window if there is nothing to see in it, or gives it the right size.
+    fn settle_small(&mut self) -> Task<Message> {
+        if self.closing.is_some() {
+            return Task::none();
+        }
+        let is_nothing_left = self.jobs.iter().all(|j| match &j.state {
+            State::Running | State::Failed(_) => false,
+            State::Stopped => true,
+            // An answer is what a test is for.
+            State::Done(problems) => problems.is_empty() && j.work == Work::Extract,
+        });
+        if is_nothing_left && self.dialog.is_none() && self.goal.is_none() {
+            return window::close(self.id);
+        }
+        let height = self.small_height();
+        if height == self.window.height {
+            return Task::none();
+        }
+        window::resize(self.id, Size::new(SMALL.width, height))
+    }
+
     /// Whether there are tasks to look at again and again.
     pub fn is_busy(&self) -> bool {
         self.closing.is_some() || self.jobs.iter().any(Job::is_running)
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.small.is_none() {
+            return self.handle(message);
+        }
+        let can_change = !matches!(
+            message,
+            Message::Resized(_) | Message::Maximized(_) | Message::Tick | Message::Modifiers(_)
+        );
+        let task = match message {
+            // There is no list to show again.
+            Message::Focused | Message::Dropped(_) => return Task::none(),
+            Message::Browsed(None) => return window::close(self.id),
+            Message::Browsed(Some(path)) => self.start_small(path),
+            message => self.handle(message),
+        };
+        if can_change {
+            task.chain(self.settle_small())
+        } else {
+            task
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Drag => return window::drag(self.id),
             Message::Resize(direction) => {
@@ -548,18 +681,7 @@ impl App {
             Message::Repair(path) => return self.repair(path),
             Message::Target(text) => self.own_target = Some(text),
             Message::Browse => {
-                let start = self.place.folder().to_owned();
-                return Task::perform(
-                    async move {
-                        rfd::AsyncFileDialog::new()
-                            .set_title("Extract to")
-                            .set_directory(start)
-                            .pick_folder()
-                            .await
-                            .map(|f| f.path().to_owned())
-                    },
-                    Message::Browsed,
-                );
+                return choose_folder(self.place.folder().to_owned());
             }
             Message::Browsed(path) => {
                 if let Some(path) = path {
@@ -676,6 +798,8 @@ impl App {
         if key == keyboard::Key::Named(Named::Escape) {
             if self.dialog.is_some() || self.goal.is_some() {
                 self.cancel();
+            } else if self.small.is_some() {
+                return self.handle(Message::Close);
             } else if self.renaming.take().is_none() && !self.search.is_empty() {
                 return self.update(Message::Search(String::new()));
             }
@@ -690,6 +814,9 @@ impl App {
                 keyboard::Key::Named(Named::Tab) => operation::focus_next(),
                 _ => Task::none(),
             };
+        }
+        if self.small.is_some() {
+            return Task::none();
         }
         let last = self.shown.len().saturating_sub(1);
         let page = ((self.list_height() / ROW) as usize).max(2) - 1;
@@ -873,7 +1000,7 @@ impl App {
     }
 
     fn refresh(&mut self) -> Task<Message> {
-        if self.goal.is_some() {
+        if self.goal.is_some() || self.small.is_some() {
             return Task::none();
         }
         self.visit(self.place.clone(), Step::Refresh)
@@ -998,7 +1125,7 @@ impl App {
                 }
                 operation::focus(SECRET)
             }
-            Error::TooNew => {
+            Error::TooNew if self.small.is_none() => {
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 self.goal = None;
                 self.dialog = Some(Dialog::TooNew(name.to_string_lossy().into_owned()));
@@ -1660,15 +1787,31 @@ fn extraction(
     target: &Path,
     is_many: bool,
 ) -> (Arc<Archive>, PathBuf, Part) {
+    let folder = archive.path.parent().unwrap_or(Path::new(""));
+    let target = folder.join(target);
     let to = if is_many {
         let name = archive.path.file_name().unwrap_or_default();
         target.join(stem(&name.to_string_lossy()))
     } else {
-        target.to_owned()
+        target
     };
     // If the archive has everything in one folder, that would only be a folder in a folder.
     let all = || Part::new(archive.top.iter().cloned().collect(), None);
     (archive.clone(), to, part.cloned().unwrap_or_else(all))
+}
+
+fn choose_folder(start: PathBuf) -> Task<Message> {
+    Task::perform(
+        async move {
+            rfd::AsyncFileDialog::new()
+                .set_title("Extract to")
+                .set_directory(start)
+                .pick_folder()
+                .await
+                .map(|f| f.path().to_owned())
+        },
+        Message::Browsed,
+    )
 }
 
 fn is_taf_name(path: &Path) -> bool {

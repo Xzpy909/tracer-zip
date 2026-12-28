@@ -33,7 +33,7 @@ $null = mkdir $files
 "a forge on the moon" > "$files\notes.txt"
 function Menu($file, $entry) {
   # Into a file, because a pipe stays open for as long as the program that the entry starts.
-  $list = "$PSScriptRoot\menu.txt"
+  $list = "$PSScriptRoot\$(New-Guid).txt"
   $p = Start-Process "$PSScriptRoot\show.exe" "`"$file`" `"$entry`"" -PassThru -RedirectStandardOutput $list
   $null = $p.Handle
   if (-not $p.WaitForExit(60000)) { throw "The menu does not end for $file" }

@@ -96,6 +96,13 @@ Menu $zip "Extract to folder"
 Check "the menu extracts it" (Test-Path "$files\notes.txt")
 Get-Process tracer-zip -ErrorAction Ignore | Stop-Process
 
+# An update starts from the version that people have, if there is one.
+$new = (Get-FileHash $exe).Hash
+$released = Get-Item "$PSScriptRoot\released\tracer-zip-*-setup.exe" -ErrorAction Ignore
+if ($released) {
+  Check "$($released.Name) installs" ((Run $released.FullName "/S") -eq 0)
+  Check "it is another version" ((Get-FileHash $exe).Hash -ne $new)
+}
 $old = Start-Process $exe -PassThru
 Start-Sleep 5
 Remove-Item $menu
@@ -103,6 +110,7 @@ Remove-Item $menu
 Check "it updates" ((Run $setup "/S /RELAUNCH") -eq 0)
 Start-Sleep 5
 $old.Refresh()
+Check "the new version is there" ((Get-FileHash $exe).Hash -eq $new)
 Check "the old one still runs" (-not $old.HasExited)
 Check "it has another name now" (Test-Path "$folder\replaced-*.exe")
 Check "the new one was started" (@(Get-Process tracer-zip).Count -eq 2)

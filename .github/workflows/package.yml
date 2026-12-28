@@ -81,6 +81,14 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: show
+      - name: Get the version that people have
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view > /dev/null; then
+            gh release download --pattern "tracer-zip-*-setup.exe" --dir released
+          fi
       - name: Install, update while it is open, and uninstall
         shell: pwsh
         run: |
@@ -88,6 +96,7 @@ jobs:
           $try = "C:\try"
           $null = mkdir $try
           Copy-Item tracer-zip-*-setup.exe, show.exe, packaging\windows\try.ps1 $try
+          if (Test-Path released) { Copy-Item released $try -Recurse }
           # A user without the rights of an administrator, like the Explorer of most people
           $password = ConvertTo-SecureString "Tz1!$([guid]::NewGuid())" -AsPlainText -Force
           $null = New-LocalUser calypso -Password $password
